@@ -74,6 +74,9 @@ export default function App() {
             <span className="hidden text-sm font-semibold text-[#78716C] sm:inline">
               · Hai 口译
             </span>
+            <span className="rounded-full border border-[#FFE2CE] bg-[#FFF0E6] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#E04812]">
+              Beta
+            </span>
           </a>
 
           <nav aria-label="Navigasi utama" className="flex items-center gap-6">
@@ -120,7 +123,7 @@ export default function App() {
                 className="mb-5 inline-flex items-center gap-2 rounded-full border border-[#FFE2CE] bg-[#FFF0E6] px-3.5 py-1.5 text-xs font-bold text-[#E04812]"
               >
                 <span className="h-2 w-2 rounded-full bg-[#FF5A1F]" aria-hidden="true" />
-                Buat seminar, traveling, &amp; ngobrol harian
+                Under Development · Masih terus disempurnakan
               </motion.p>
 
               <BlurText
