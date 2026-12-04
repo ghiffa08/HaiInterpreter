@@ -1,92 +1,49 @@
 # HaiInterpreter (`Hai 口译`)
 
-Real-time Android voice & text interpreter built for conferences, travel, and everyday bilingual conversations — tuned especially for **Traditional Chinese (Taiwan `zh-TW`)**, **Simplified Chinese (`zh-CN`)**, and **Indonesian (`id`)**.
+Aplikasi penerjemah suara & teks real-time di Android untuk seminar, traveling, dan ngobrol sehari-hari — dioptimalkan untuk **Tionghoa (Taiwan `zh-TW`)**, **Tionghoa (`zh-CN`)**, dan **Indonesia (`id`)**.
 
-[![Android](https://img.shields.io/badge/Platform-Android%2010%2B-FF5A1F?style=flat-square)](#download--setup)
-[![Release APK](https://img.shields.io/badge/Release-v3.0.0--beta2-1C1917?style=flat-square)](https://github.com/ghiffa08/HaiInterpreter/releases/latest)
-[![Landing Page](https://img.shields.io/badge/Landing-React%20%2B%20Vite-FF5A1F?style=flat-square)](#landing-page-vercel)
-[![License](https://img.shields.io/badge/License-Apache--2.0-57534E?style=flat-square)](#credits--license)
-
----
-
-## Download & Setup
-
-- **Download Latest APK:** [HaiInterpreter.apk (GitHub Releases)](https://github.com/ghiffa08/HaiInterpreter/releases/latest/download/HaiInterpreter.apk)
-- **Minimum Android:** Android 10+ (API 29+) with microphone permission
-
-### First-Time App Setup
-1. **Install & Choose Languages:** Install `HaiInterpreter.apk`, grant microphone permission, and select your language pair (e.g., `Tionghoa (Taiwan) ⇄ Indonesia`).
-2. **Download Offline Models (Recommended):** Open **Settings → Model Manager** to download **Whisper ONNX** (speech recognition) and **Mozilla (`id` / `zh`)** or **HY-MT / NLLB** (local translation) for zero-quota offline operation.
-3. **Add Gemini API Key (Optional):** Add a Google Gemini API key in **Settings** to enable **Smart Hybrid** mode (context-aware translation & natural Cloud TTS for Translate & Walkie-Talkie).
+[![Download APK](https://img.shields.io/badge/Download-HaiInterpreter.apk-FF5A1F?style=flat-square)](https://github.com/ghiffa08/HaiInterpreter/releases/latest/download/HaiInterpreter.apk)
+[![Versi](https://img.shields.io/badge/Versi-v3.0.0--beta2-1C1917?style=flat-square)](https://github.com/ghiffa08/HaiInterpreter/releases/latest)
+[![Android](https://img.shields.io/badge/Android-10%2B-57534E?style=flat-square)](#cara-pakai)
 
 ---
 
-## Core Modes
+## Download Aplikasi
 
-| Mode | Best For | Engine Pipeline |
+- **Download APK Terbaru:** [HaiInterpreter.apk](https://github.com/ghiffa08/HaiInterpreter/releases/latest/download/HaiInterpreter.apk)
+- **Syarat Perangkat:** Android 10 ke atas dengan izin mikrofon
+
+---
+
+## 3 Mode Utama
+
+| Mode | Cocok Untuk | Cara Kerja Singkat |
 | :--- | :--- | :--- |
-| **Translate & Instant Mic** | Quick typing, 1-tap voice questions, instant playback | Android `RecognizerIntent` → `DeepMindClient` / Local Translator → Fast TTS (`QUEUE_FLUSH`) |
-| **Walkie-Talkie (2-Way)** | Face-to-face Push-to-Talk or automatic alternating speech | `Recorder` (Silero VAD) → `DeepMindClient` Multimodal / `Whisper` → Cloud/Local TTS |
-| **Live Interpreter (TWS Ready)** | Seminars, talks, meetings with simultaneous listening | Streaming `SpeechRecognizer` + Wait-K clause slicer → `DeepMindClient.translateInterpreterClause` / `Mozilla` Local + `Whisper` fallback → Local TTS (`setLiveCatchUp`) |
+| **Translate & Mic Cepat** | Nanya arah, pesan makan, atau chat singkat | Ketik atau tekan mic sekali, ngomong, langsung diterjemahkan dan dibacakan. |
+| **Walkie-Talkie 2 Arah** | Ngobrol tatap muka dua orang | Tinggal gantian tekan atau nyalakan mode otomatis dengan suara yang natural. |
+| **Live Interpreter (TWS)** | Seminar, presentasi, atau meeting | Dengarkan terjemahan langsung lewat earphone TWS secara real-time, tetap jalan meski offline. |
 
 ---
 
-## Architecture Highlights
+## Cara Pakai dalam 3 Langkah
 
-- **Simultaneous Streaming Clause Slicer:** [`InterpreterService`](app/src/main/java/nie/translator/rtranslator/voice_translation/_interpreter_mode/InterpreterService.java) streams partial speech transcripts, aligns revised prefixes (`committedText`), and dispatches clauses on punctuation, Wait-K length thresholds, or `520ms` micro-pauses into an unbounded `LinkedBlockingQueue` so no spoken clauses are silently dropped.
-- **Smart Hybrid & Multi-Model Resilience:** [`DeepMindClient`](app/src/main/java/nie/translator/rtranslator/tools/DeepMindClient.java) cascades across Gemini models with per-model cooldowns, circuit breaking, and LRU caches, seamlessly falling back to on-device models when offline.
-- **Full-Duplex TWS Audio Routing:** [`AudioRoutingManager`](app/src/main/java/nie/translator/rtranslator/tools/AudioRoutingManager.java) keeps the microphone active while playing translated audio into wired or Bluetooth/TWS earphones, and pauses/flushes cleanly on phone speaker output.
-
----
-
-## Project Structure
-
-```text
-.
-├── app/                      # Android app (Java, ONNX Runtime, Silero VAD, SentencePiece)
-│   └── src/main/java/nie/translator/rtranslator/
-│       ├── tools/            # DeepMindClient, TTS, AudioRoutingManager, SpeechTextFilter
-│       └── voice_translation/
-│           ├── _text_translation/   # Translate & instant mic fragment
-│           ├── _walkie_talkie_mode/ # 2-way Walkie-Talkie service & UI
-│           └── _interpreter_mode/   # Simultaneous Live Interpreter service & UI
-├── landing/                  # Modern React + Vite + Tailwind v4 landing page (Vercel-ready)
-└── README.md
-```
+1. **Install & Pilih Bahasa**
+   Pasang `HaiInterpreter.apk` di HP Android, izinkan mikrofon, lalu pilih pasangan bahasa yang mau dipakai (misalnya **Tionghoa (Taiwan) ⇄ Indonesia**).
+2. **Unduh Paket Offline di Settings**
+   Buka menu **Settings → Model Manager** untuk mengunduh paket suara & terjemahan offline supaya Live Interpreter tetap lancar tanpa internet dan hemat kuota.
+3. **Tambah Kunci AI (Opsional)**
+   Jika ingin hasil obrolan makin luwes saat terhubung internet, masukkan API key Gemini di **Settings**. Tidak diisi pun aplikasi tetap aman dipakai offline.
 
 ---
 
-## Build From Source (Android)
+## Online & Offline dalam Satu Aplikasi
 
-```bash
-# Build debug APK and run unit tests
-./gradlew assembleDebug testDebugUnitTest
-
-# Output APK path
-# app/build/outputs/apk/debug/app-debug.apk
-```
+- **Saat Online:** Translate dan Walkie-Talkie memakai AI pintar agar hasil terjemahan terasa luwes sesuai konteks obrolan sehari-hari. Jika sinyal mendadak hilang, aplikasi otomatis berpindah ke mode offline.
+- **Saat Offline:** Live Interpreter dan paket bahasa lokal berjalan langsung di HP tanpa menunggu jaringan, cocok dipakai di pesawat, basement, atau gedung acara yang padat sinyal.
 
 ---
 
-## Landing Page (Vercel)
+## Credits
 
-The [`landing/`](landing/) directory contains the official product landing page built with **React 19**, **Vite 6**, **Tailwind CSS v4**, **Motion (`motion/react`)**, and **Lucide Icons**, synced to the latest GitHub Release APK download link.
-
-### Local Preview
-```bash
-cd landing
-npm install
-npm run dev
-```
-
-### Deploy to Vercel
-1. Import this repository in [Vercel](https://vercel.com/new).
-2. Set **Root Directory** to `landing`.
-3. Vercel automatically detects `landing/vercel.json` (`npm run build` → `dist/`) and deploys.
-
----
-
-## Credits & License
-
-- Maintained by **[ghiffa.dev](https://ghiffa.dev)**
-- Built upon [RTranslator](https://github.com/niedev/RTranslator) by Luca Martino, licensed under the **Apache License 2.0**.
+- Dibuat oleh **[ghiffa.dev](https://ghiffa.dev)**
+- Dikembangkan berbasis proyek open-source [RTranslator](https://github.com/niedev/RTranslator) (Apache License 2.0).
