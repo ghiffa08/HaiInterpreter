@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 
 import nie.translator.rtranslator.Global;
+import nie.translator.rtranslator.tools.AudioRoutingManager;
 import nie.translator.rtranslator.voice_translation._conversation_mode._conversation.ConversationService;
 
 
@@ -77,6 +78,11 @@ public class Recorder {
     public static final int DEFAULT_PREV_VOICE_DURATION = 1300;
     public static final int MIN_PREV_VOICE_DURATION = 100;
     private static final int MAX_SPEECH_LENGTH_MILLIS = 29 * 1000; //original: 30 * 1000
+    // Max length of a single utterance before it is force-closed and sent to Whisper.
+    // Can be lowered (e.g. by Interpreter mode) to reduce latency with speakers who rarely pause.
+    private volatile int maxUtteranceMillis = MAX_SPEECH_LENGTH_MILLIS;
+    // Optional per-instance silence timeout override (<= 0 uses global.getSpeechTimeout()).
+    private volatile int speechTimeoutOverrideMillis = -1;
     private final Callback mCallback;
     private int sampleRate;
     @Nullable
@@ -160,7 +166,8 @@ public class Recorder {
                 for (AudioPlaybackConfiguration config : configs) {
                     int usage = config.getAudioAttributes().getUsage();
                     // Check if TalkBack (Accessibility) or the app's TTS (Media) is actively playing audio
-                    if (usage == AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY ) {
+                    if (usage == AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY
+                            || usage == AudioAttributes.USAGE_MEDIA) {
                         speaking = true;
                         break;
                     }
@@ -196,7 +203,8 @@ public class Recorder {
             audioManager.registerAudioPlaybackCallback(audioPlaybackCallback, null);
         }
 
-        //initialize the bluetooth headset mic management
+        // initialize audio routing and bluetooth headset mic management
+        AudioRoutingManager.applyAudioRouting(global, audioManager, mAudioRecord);
         if(useBluetoothHeadset) {
             boolean success = setBLEHeadsetConnection();
             if(success) {
@@ -204,21 +212,26 @@ public class Recorder {
                     bluetoothHeadsetCallback.onScoAudioConnected();
                 }
             }
-            this.audioDeviceCallback = new AudioDeviceCallback() {
-                @Override
-                public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
-                    if(connectedBleHeadset == null) {
-                        boolean success = setBLEHeadsetConnection();
-                        if (success) {
-                            if (bluetoothHeadsetCallback != null) {
-                                bluetoothHeadsetCallback.onScoAudioConnected();
-                            }
+        }
+
+        this.audioDeviceCallback = new AudioDeviceCallback() {
+            @Override
+            public void onAudioDevicesAdded(AudioDeviceInfo[] addedDevices) {
+                AudioRoutingManager.applyAudioRouting(global, audioManager, mAudioRecord);
+                if(useBluetoothHeadset && connectedBleHeadset == null) {
+                    boolean success = setBLEHeadsetConnection();
+                    if (success) {
+                        if (bluetoothHeadsetCallback != null) {
+                            bluetoothHeadsetCallback.onScoAudioConnected();
                         }
                     }
                 }
+            }
 
-                @Override
-                public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+            @Override
+            public void onAudioDevicesRemoved(AudioDeviceInfo[] removedDevices) {
+                AudioRoutingManager.applyAudioRouting(global, audioManager, mAudioRecord);
+                if(useBluetoothHeadset && connectedBleHeadset != null) {
                     boolean found = false;
                     for (AudioDeviceInfo removedDevice : removedDevices) {
                         if (removedDevice.equals(connectedBleHeadset)){
@@ -234,7 +247,9 @@ public class Recorder {
                         }
                     }
                 }
-            };
+            }
+        };
+        if(audioManager != null) {
             audioManager.registerAudioDeviceCallback(audioDeviceCallback, null);
         }
     }
@@ -247,6 +262,12 @@ public class Recorder {
     //  with a queue, executed at every start of the loop of the process voice thread, by that
     //  thread itself.
     // =====================================================================================
+
+    public void updateAudioRouting() {
+        if (audioManager != null && mAudioRecord != null) {
+            AudioRoutingManager.applyAudioRouting(global, audioManager, mAudioRecord);
+        }
+    }
 
     public void start() {
         if (destroyed) return;
@@ -336,6 +357,37 @@ public class Recorder {
     }
 
     /**
+     * @return true if the capture thread is alive and reading audio (not stopping, not pending restart).
+     */
+    public boolean isActive() {
+        synchronized (lifecycleLock) {
+            return running && mThread != null && !pendingStart && !destroyed;
+        }
+    }
+
+    /**
+     * Sets the maximum duration of a single utterance (clamped to the internal buffer limit).
+     */
+    public void setMaxUtteranceMillis(int millis) {
+        if (millis < 3000) millis = 3000;
+        if (millis > MAX_SPEECH_LENGTH_MILLIS) millis = MAX_SPEECH_LENGTH_MILLIS;
+        maxUtteranceMillis = millis;
+    }
+
+    /**
+     * Overrides the silence timeout before ending an utterance (<= 0 falls back to global setting).
+     */
+    public void setSpeechTimeoutMillis(int millis) {
+        if (millis <= 0) {
+            speechTimeoutOverrideMillis = -1;
+            return;
+        }
+        if (millis < MIN_SPEECH_TIMEOUT_MILLIS) millis = MIN_SPEECH_TIMEOUT_MILLIS;
+        if (millis > MAX_SPEECH_TIMEOUT_MILLIS) millis = MAX_SPEECH_TIMEOUT_MILLIS;
+        speechTimeoutOverrideMillis = millis;
+    }
+
+    /**
      * Retrieves the sample rate currently used to record audio.
      * Reads a cached value, so it stays valid after {@link #destroy()}.
      */
@@ -356,12 +408,10 @@ public class Recorder {
             destroyed = true;
             if(audioManager != null) {
                 if (audioPlaybackCallback != null) audioManager.unregisterAudioPlaybackCallback(audioPlaybackCallback);
-                if (useBluetoothHeadset) {
-                    if (audioDeviceCallback != null) audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
-                    if (connectedBleHeadset != null) {
-                        audioManager.stopBluetoothSco();
-                        connectedBleHeadset = null;
-                    }
+                if (audioDeviceCallback != null) audioManager.unregisterAudioDeviceCallback(audioDeviceCallback);
+                if (connectedBleHeadset != null) {
+                    audioManager.stopBluetoothSco();
+                    connectedBleHeadset = null;
                 }
             }
             if (mThread == null && mAudioRecord != null) mAudioRecord.release();
@@ -418,6 +468,7 @@ public class Recorder {
         if (destroyed || mAudioRecord == null || mThread != null) return;
         commands.clear();
         running = true;
+        AudioRoutingManager.applyAudioRouting(global, audioManager, mAudioRecord);
         try {
             mAudioRecord.startRecording();
         } catch (IllegalStateException e) {
@@ -538,11 +589,12 @@ public class Recorder {
                                 }
                             }
                             mLastVoiceHeardMillis = now;
-                            if (now - (mVoiceStartedMillis - global.getPrevVoiceDuration()) > MAX_SPEECH_LENGTH_MILLIS) {  //if we are listening voice for more than MAX_SPEECH_LENGTH_MILLIS
+                            if (now - (mVoiceStartedMillis - global.getPrevVoiceDuration()) > maxUtteranceMillis) {  //if we are listening voice for more than maxUtteranceMillis
                                 executeEnd();
                             }
                         } else if (mLastVoiceHeardMillis != Long.MAX_VALUE) {   // use Long's maximum limit to indicate that we have no voice (the mic is not listening)
-                            if ((now - mLastVoiceHeardMillis > global.getSpeechTimeout()) || shouldVirtualMuteMic()) {  //if we had not heard voice for global.getSpeechTimeout() ms or the mic is virtually muted
+                            long speechTimeout = speechTimeoutOverrideMillis > 0 ? speechTimeoutOverrideMillis : global.getSpeechTimeout();
+                            if ((now - mLastVoiceHeardMillis > speechTimeout) || shouldVirtualMuteMic()) {  //if we had not heard voice for speechTimeout ms or the mic is virtually muted
                                 executeEnd();
                             }
                         }
@@ -805,6 +857,10 @@ public class Recorder {
     }
 
     private boolean setBLEHeadsetConnection(){
+        if (AudioRoutingManager.isForceBuiltInMic(global)) {
+            AudioRoutingManager.applyAudioRouting(global, audioManager, mAudioRecord);
+            return false;
+        }
         AudioDeviceInfo[] allDeviceInfo = audioManager.getDevices(GET_DEVICES_INPUTS);
         for (AudioDeviceInfo device : allDeviceInfo) {
             int deviceType = device.getType();

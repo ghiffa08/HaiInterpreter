@@ -24,3 +24,10 @@
 #-dontwarn com.google.errorprone.annotations.**
 #-keep class io.grpc.internal.DnsNameResolveProvider
 #-keep class io.grpc.okhttp.OkHttpChannelProvider
+
+# Production keep rules for DeepMindClient, Gson, and CustomLocale
+-keep class nie.translator.rtranslator.tools.DeepMindClient { *; }
+-keep class nie.translator.rtranslator.tools.DeepMindClient$* { *; }
+-keep class nie.translator.rtranslator.tools.CustomLocale { *; }
+-keep class com.google.gson.** { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod

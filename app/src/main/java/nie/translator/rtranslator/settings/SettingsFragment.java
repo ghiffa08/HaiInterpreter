@@ -26,7 +26,14 @@ import android.os.RemoteException;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.text.InputType;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -34,11 +41,15 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceGroupAdapter;
+import androidx.preference.SwitchPreferenceCompat;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
 import nie.translator.rtranslator.Global;
 import nie.translator.rtranslator.R;
+import nie.translator.rtranslator.tools.DeepMindClient;
 import nie.translator.rtranslator.tools.ErrorCodes;
 import nie.translator.rtranslator.tools.GalleryImageSelector;
 
@@ -141,7 +152,7 @@ public class SettingsFragment extends PreferenceFragmentCompat {
         userImagePreference.setLifecycleListener(new UserImagePreference.LifecycleListener() {
             @Override
             public void onBindViewHolder() {
-                userImageContainer = new GalleryImageSelector(userImagePreference.getImage(), activity, SettingsFragment.this, R.drawable.user_icon, "com.gallery.RTranslator.2.0.provider");
+                userImageContainer = new GalleryImageSelector(userImagePreference.getImage(), activity, SettingsFragment.this, R.drawable.user_icon, nie.translator.rtranslator.BuildConfig.APPLICATION_ID + ".provider");
             }
         });
 
@@ -204,6 +215,169 @@ public class SettingsFragment extends PreferenceFragmentCompat {
         // change microphone sensibility initialization
         SeekBarPreference prevVoiceDurationPreference = (SeekBarPreference) findPreference("PrevVoiceDurationSetting");
         prevVoiceDurationPreference.initialize(activity, SeekBarPreference.PREV_VOICE_DURATION_MODE);
+
+        setupDeepMindPreferences();
+    }
+
+    private void setupDeepMindPreferences() {
+        Preference modePref = findPreference("deepmindModePref");
+        Preference apiKeyPref = findPreference("deepmindApiKeyPref");
+        SwitchPreferenceCompat ttsSwitch = findPreference("deepmindTtsEnabledPref");
+        Preference voicePref = findPreference("deepmindVoicePref");
+
+        updateDeepMindSummaries(modePref, apiKeyPref, voicePref);
+
+        if (modePref != null) {
+            modePref.setOnPreferenceClickListener(p -> {
+                String[] options = new String[]{
+                        "Smart Hybrid (Utama Google DeepMind, Darurat Lokal)",
+                        "Offline Local Only (Paksa Model Lokal)"
+                };
+                int current = DeepMindClient.getMode(activity);
+                new MaterialAlertDialogBuilder(activity, R.style.MyThemeOverlay_MaterialComponents_MaterialAlertDialog)
+                        .setTitle(R.string.preference_title_deepmind_mode)
+                        .setSingleChoiceItems(options, current, (dialog, which) -> {
+                            DeepMindClient.setMode(activity, which);
+                            updateDeepMindSummaries(modePref, apiKeyPref, voicePref);
+                            dialog.dismiss();
+                        })
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show();
+                return true;
+            });
+        }
+
+        if (apiKeyPref != null) {
+            apiKeyPref.setOnPreferenceClickListener(p -> {
+                showDeepMindApiKeyDialog(modePref, apiKeyPref, voicePref);
+                return true;
+            });
+        }
+
+        if (ttsSwitch != null) {
+            ttsSwitch.setChecked(DeepMindClient.isCloudTtsEnabled(activity));
+            ttsSwitch.setOnPreferenceChangeListener((p, newVal) -> {
+                DeepMindClient.setCloudTtsEnabled(activity, Boolean.TRUE.equals(newVal));
+                return true;
+            });
+        }
+
+        if (voicePref != null) {
+            voicePref.setOnPreferenceClickListener(p -> {
+                final String[] voices = DeepMindClient.AVAILABLE_VOICES;
+                String[] labels = new String[]{
+                        "Aoede (Natural & Warm Female)",
+                        "Kore (Clear & Crisp Female)",
+                        "Puck (Natural & Energetic Male)",
+                        "Charon (Deep & Calm Male)"
+                };
+                String currentVoice = DeepMindClient.getVoice(activity);
+                int checkedIdx = 0;
+                for (int i = 0; i < voices.length; i++) {
+                    if (voices[i].equals(currentVoice)) {
+                        checkedIdx = i;
+                        break;
+                    }
+                }
+                new MaterialAlertDialogBuilder(activity, R.style.MyThemeOverlay_MaterialComponents_MaterialAlertDialog)
+                        .setTitle(R.string.preference_title_deepmind_voice)
+                        .setSingleChoiceItems(labels, checkedIdx, (dialog, which) -> {
+                            DeepMindClient.setVoice(activity, voices[which]);
+                            updateDeepMindSummaries(modePref, apiKeyPref, voicePref);
+                            dialog.dismiss();
+                        })
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show();
+                return true;
+            });
+        }
+    }
+
+    private void updateDeepMindSummaries(@Nullable Preference modePref, @Nullable Preference apiKeyPref, @Nullable Preference voicePref) {
+        if (modePref != null) {
+            int mode = DeepMindClient.getMode(activity);
+            modePref.setSummary(mode == DeepMindClient.MODE_SMART_HYBRID
+                    ? "Smart Hybrid (Utama Google DeepMind, Darurat Lokal)"
+                    : "Offline Local Only (Model Lokal)");
+        }
+        if (apiKeyPref != null) {
+            String key = DeepMindClient.getApiKey(activity);
+            if (key.isEmpty()) {
+                apiKeyPref.setSummary("Belum diatur — ketuk untuk memasukkan Gemini API Key");
+            } else {
+                String tail = key.length() > 4 ? key.substring(key.length() - 4) : key;
+                apiKeyPref.setSummary("Aktif (••••••••" + tail + ")");
+            }
+        }
+        if (voicePref != null) {
+            voicePref.setSummary("Suara aktif: " + DeepMindClient.getVoice(activity));
+        }
+    }
+
+    private void showDeepMindApiKeyDialog(@Nullable Preference modePref, @Nullable Preference apiKeyPref, @Nullable Preference voicePref) {
+        int pad = (int) (18 * getResources().getDisplayMetrics().density);
+        LinearLayout container = new LinearLayout(activity);
+        container.setOrientation(LinearLayout.VERTICAL);
+        container.setPadding(pad, pad / 2, pad, 0);
+
+        TextView hint = new TextView(activity);
+        hint.setText("Masukkan Gemini API Key dari Google AI Studio (aistudio.google.com). Key disimpan aman di perangkat ini.");
+        hint.setTextSize(13f);
+        hint.setPadding(0, 0, 0, pad / 2);
+        container.addView(hint);
+
+        final EditText input = new EditText(activity);
+        input.setHint("AIzaSy...");
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setText(DeepMindClient.getApiKey(activity));
+        container.addView(input);
+
+        CheckBox showKeyCheck = new CheckBox(activity);
+        showKeyCheck.setText("Tampilkan API Key");
+        showKeyCheck.setOnCheckedChangeListener((btn, checked) -> {
+            int sel = input.getSelectionEnd();
+            input.setInputType(checked
+                    ? (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD)
+                    : (InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD));
+            if (sel >= 0) input.setSelection(Math.min(sel, input.getText().length()));
+        });
+        container.addView(showKeyCheck);
+
+        final TextView testStatus = new TextView(activity);
+        testStatus.setTextSize(12.5f);
+        testStatus.setPadding(0, pad / 3, 0, 0);
+        testStatus.setVisibility(View.GONE);
+        container.addView(testStatus);
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(activity, R.style.MyThemeOverlay_MaterialComponents_MaterialAlertDialog)
+                .setTitle(R.string.preference_title_deepmind_api_key)
+                .setView(container)
+                .setPositiveButton("Simpan", (d, w) -> {
+                    DeepMindClient.setApiKey(activity, input.getText().toString());
+                    updateDeepMindSummaries(modePref, apiKeyPref, voicePref);
+                    Toast.makeText(activity, "API Key DeepMind disimpan", Toast.LENGTH_SHORT).show();
+                })
+                .setNeutralButton("Test Koneksi", null)
+                .setNegativeButton(android.R.string.cancel, null)
+                .create();
+
+        dialog.setOnShowListener(d -> {
+            Button testBtn = dialog.getButton(AlertDialog.BUTTON_NEUTRAL);
+            testBtn.setOnClickListener(v -> {
+                String candidate = input.getText().toString().trim();
+                testStatus.setVisibility(View.VISIBLE);
+                testStatus.setTextColor(getResources().getColor(R.color.very_dark_gray));
+                testStatus.setText("Menguji koneksi ke Google DeepMind...");
+                testBtn.setEnabled(false);
+                DeepMindClient.testApiKey(candidate, (success, latencyMs, message) -> {
+                    testBtn.setEnabled(true);
+                    testStatus.setTextColor(getResources().getColor(success ? R.color.accent : R.color.red));
+                    testStatus.setText((success ? "✓ " : "✕ ") + message);
+                });
+            });
+        });
+        dialog.show();
     }
 
     @Override

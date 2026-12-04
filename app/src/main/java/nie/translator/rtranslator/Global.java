@@ -160,15 +160,34 @@ public class Global extends Application implements DefaultLifecycleObserver {
     }
 
     public void initializeTranslator(Translator.GeneralListener initListener){
+        initializeTranslator(initListener, false);
+    }
+
+    public void initializeTranslator(Translator.GeneralListener initListener, boolean lazyLoad){
         if(translator == null) {
-            translator = new Translator(this, getTranslationMode(), isUseMozillaForVoiceTranslation(), isUseTatoeba(), isUseTranslationDictionaries(), initListener);
+            translator = new Translator(this, getTranslationMode(), isUseMozillaForVoiceTranslation(), isUseTatoeba(), isUseTranslationDictionaries(), lazyLoad, initListener);
         }else{
             initListener.onSuccess();
         }
     }
 
     public void initializeSpeechRecognizer(NeuralNetworkApi.InitListener initListener){
+        initializeSpeechRecognizer(initListener, false);
+    }
+
+    public void initializeSpeechRecognizer(NeuralNetworkApi.InitListener initListener, boolean lazyLoad){
         if(speechRecognizer == null) {
+            if (!lazyLoad) {
+                ensureVadInitialized();
+            }
+            speechRecognizer = new Recognizer(this, true, lazyLoad, initListener);
+        }else{
+            initListener.onInitializationFinished();
+        }
+    }
+
+    private void ensureVadInitialized() {
+        if (vad == null) {
             vad = Vad.builder()
                     .setContext(this)
                     .setSampleRate(SampleRate.SAMPLE_RATE_16K)
@@ -177,9 +196,6 @@ public class Global extends Application implements DefaultLifecycleObserver {
                     .setSilenceDurationMs(300)
                     .setSpeechDurationMs(50)
                     .build();
-            speechRecognizer = new Recognizer(this, true, initListener);
-        }else{
-            initListener.onInitializationFinished();
         }
     }
 
@@ -209,6 +225,7 @@ public class Global extends Application implements DefaultLifecycleObserver {
     }
 
     public VadSilero getVad() {
+        ensureVadInitialized();
         return vad;
     }
 
@@ -248,6 +265,7 @@ public class Global extends Application implements DefaultLifecycleObserver {
                 compatibleLanguages.add(translatorLanguage);
             }
         }
+        expandChineseVariants(compatibleLanguages);
         languages = compatibleLanguages;
         return compatibleLanguages;
     }
@@ -255,7 +273,9 @@ public class Global extends Application implements DefaultLifecycleObserver {
     public ArrayList<CustomLocale> getTranslatorLanguages(RTranslatorMode rtranslatorMode, final boolean recycleResult) {
         if (recycleResult) {
             if(isUseMozillaForVoiceTranslation() && (rtranslatorMode == RTranslatorMode.CONVERSATION_MODE || rtranslatorMode == RTranslatorMode.WALKIE_TALKIE_MODE)) {
-                return getMozillaLanguages(true);
+                ArrayList<CustomLocale> list = getMozillaLanguages(true);
+                expandChineseVariants(list);
+                return list;
             }else{
                 if(!translatorLanguages.isEmpty()) return translatorLanguages;
             }
@@ -272,6 +292,8 @@ public class Global extends Application implements DefaultLifecycleObserver {
         boolean qualityLow = sharedPreferences.getBoolean("languagesNNQualityLow", false);
         ArrayList<CustomLocale> languages = Translator.getSupportedLanguages(Global.this, qualityLow, mode);  //in the case of mozilla, this method will return all the supported languages, not only the installed ones, so for mozilla we will use the getMozillaLanguages method
         ArrayList<CustomLocale> mozillaLanguages = getMozillaLanguages(false);
+        expandChineseVariants(languages);
+        expandChineseVariants(mozillaLanguages);
         if(mode == Translator.MOZILLA) {
             translatorLanguages = mozillaLanguages;
             return mozillaLanguages;
@@ -281,6 +303,39 @@ public class Global extends Application implements DefaultLifecycleObserver {
                 return mozillaLanguages;
             }else{
                 return languages;
+            }
+        }
+    }
+
+    /**
+     * Expands generic Chinese ("zh") into explicit Taiwan Mandarin ("zh-TW") and Mainland Mandarin ("zh-CN")
+     * so users can choose Traditional Chinese (Taiwan) or Simplified Chinese (Mainland).
+     */
+    private void expandChineseVariants(ArrayList<CustomLocale> list) {
+        if (list == null) return;
+        int zhIndex = -1;
+        boolean hasTw = false;
+        boolean hasCn = false;
+        for (int i = 0; i < list.size(); i++) {
+            CustomLocale item = list.get(i);
+            if ("zh".equalsIgnoreCase(item.getLanguage())) {
+                String country = item.getCountry();
+                if ("TW".equalsIgnoreCase(country)) {
+                    hasTw = true;
+                } else if ("CN".equalsIgnoreCase(country)) {
+                    hasCn = true;
+                } else if (zhIndex == -1) {
+                    zhIndex = i;
+                }
+            }
+        }
+        if (zhIndex != -1) {
+            list.remove(zhIndex);
+            if (!hasCn) {
+                list.add(zhIndex, new CustomLocale("zh", "CN"));
+            }
+            if (!hasTw) {
+                list.add(zhIndex, new CustomLocale("zh", "TW"));
             }
         }
     }

@@ -175,64 +175,110 @@ public class Recognizer extends NeuralNetworkApi {
     private OrtSession decoderSession;
     private OrtSession detokenizerSession;
     private OrtEnvironment onnxEnv;
+    private final Object sessionInitLock = new Object();
+    private volatile boolean sessionsLoaded = false;
 
 
     public Recognizer(Global global, final boolean returnResultOnlyAtTheEnd, final NeuralNetworkApi.InitListener initListener) {
+        this(global, returnResultOnlyAtTheEnd, false, initListener);
+    }
+
+    public Recognizer(Global global, final boolean returnResultOnlyAtTheEnd, final boolean lazyLoad, final NeuralNetworkApi.InitListener initListener) {
         this.global = global;
-        //onnxEnv = OrtEnvironment.getEnvironment(OrtLoggingLevel.ORT_LOGGING_LEVEL_VERBOSE);
-        onnxEnv = OrtEnvironment.getEnvironment();
-
-        String modelInitPath = global.getFilesDir().getPath() + "/Whisper_initializer.onnx";
-        String decoderPath = global.getFilesDir().getPath() + "/Whisper_decoder.onnx";
-        String cacheInitPath = global.getFilesDir().getPath() + "/Whisper_cache_initializer.onnx";
-        String cacheInitBatchPath = global.getFilesDir().getPath() + "/Whisper_cache_initializer_batch.onnx";
-        String detokenizerPath = global.getFilesDir().getPath() + "/Whisper_detokenizer.onnx";
-
+        if (lazyLoad) {
+            // Instant startup: defer 900MB Whisper ONNX allocation until offline recognition is needed
+            if (initListener != null) {
+                initListener.onInitializationFinished();
+            }
+            return;
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    OrtSession.SessionOptions initSessionOptions = new OrtSession.SessionOptions();
-                    initSessionOptions.registerCustomOpLibrary(OrtxPackage.getLibraryPath());
-                    initSessionOptions.setCPUArenaAllocator(false);
-                    initSessionOptions.setMemoryPatternOptimization(false);
-                    initSessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT);
-                    initSession = onnxEnv.createSession(modelInitPath, initSessionOptions);
-
-                    initializeEncoderSession();
-
-                    OrtSession.SessionOptions cacheSessionOptions = new OrtSession.SessionOptions();
-                    cacheSessionOptions.registerCustomOpLibrary(OrtxPackage.getLibraryPath());
-                    cacheSessionOptions.setCPUArenaAllocator(false);
-                    cacheSessionOptions.setMemoryPatternOptimization(false);
-                    cacheSessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT);
-                    cacheInitSession = onnxEnv.createSession(cacheInitPath, cacheSessionOptions);
-                    cacheInitBatchSession = onnxEnv.createSession(cacheInitBatchPath, cacheSessionOptions);
-
-                    OrtSession.SessionOptions decoderSessionOptions = new OrtSession.SessionOptions();
-                    decoderSessionOptions.registerCustomOpLibrary(OrtxPackage.getLibraryPath());
-                    decoderSessionOptions.setCPUArenaAllocator(false);
-                    decoderSessionOptions.setMemoryPatternOptimization(false);
-                    decoderSessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT);
-                    decoderSession = onnxEnv.createSession(decoderPath, decoderSessionOptions);
-
-                    OrtSession.SessionOptions detokenizerSessionOptions = new OrtSession.SessionOptions();
-                    detokenizerSessionOptions.registerCustomOpLibrary(OrtxPackage.getLibraryPath());
-                    detokenizerSessionOptions.setCPUArenaAllocator(false);
-                    detokenizerSessionOptions.setMemoryPatternOptimization(false);
-                    //detokenizerSessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT);
-                    detokenizerSession = onnxEnv.createSession(detokenizerPath, detokenizerSessionOptions);
-
-                    initListener.onInitializationFinished();
+                    ensureSessionsInitialized();
+                    if (initListener != null) {
+                        initListener.onInitializationFinished();
+                    }
                 } catch (Exception e) {
                     e.printStackTrace();
-                    initListener.onError(new int[]{ErrorCodes.ERROR_LOADING_MODEL},0);
+                    if (initListener != null) {
+                        initListener.onError(new int[]{ErrorCodes.ERROR_LOADING_MODEL}, 0);
+                    }
                 }
             }
-        }).start();
+        }, "whisperInit").start();
+    }
+
+    public boolean isSessionsLoaded() {
+        return sessionsLoaded;
+    }
+
+    public void ensureSessionsInitialized() throws OrtException {
+        if (sessionsLoaded) return;
+        synchronized (sessionInitLock) {
+            if (sessionsLoaded) return;
+            long t0 = System.currentTimeMillis();
+            if (onnxEnv == null) {
+                onnxEnv = OrtEnvironment.getEnvironment();
+            }
+            String modelInitPath = global.getFilesDir().getPath() + "/Whisper_initializer.onnx";
+            String decoderPath = global.getFilesDir().getPath() + "/Whisper_decoder.onnx";
+            String cacheInitPath = global.getFilesDir().getPath() + "/Whisper_cache_initializer.onnx";
+            String cacheInitBatchPath = global.getFilesDir().getPath() + "/Whisper_cache_initializer_batch.onnx";
+            String detokenizerPath = global.getFilesDir().getPath() + "/Whisper_detokenizer.onnx";
+
+            int numThreads = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
+
+            OrtSession.SessionOptions initSessionOptions = new OrtSession.SessionOptions();
+            initSessionOptions.registerCustomOpLibrary(OrtxPackage.getLibraryPath());
+            initSessionOptions.setCPUArenaAllocator(false);
+            initSessionOptions.setMemoryPatternOptimization(false);
+            initSessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT);
+            initSession = onnxEnv.createSession(modelInitPath, initSessionOptions);
+
+            initializeEncoderSessionInternal();
+
+            OrtSession.SessionOptions cacheSessionOptions = new OrtSession.SessionOptions();
+            cacheSessionOptions.registerCustomOpLibrary(OrtxPackage.getLibraryPath());
+            cacheSessionOptions.setCPUArenaAllocator(false);
+            cacheSessionOptions.setMemoryPatternOptimization(false);
+            cacheSessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT);
+            cacheInitSession = onnxEnv.createSession(cacheInitPath, cacheSessionOptions);
+            cacheInitBatchSession = onnxEnv.createSession(cacheInitBatchPath, cacheSessionOptions);
+
+            OrtSession.SessionOptions decoderSessionOptions = new OrtSession.SessionOptions();
+            decoderSessionOptions.registerCustomOpLibrary(OrtxPackage.getLibraryPath());
+            decoderSessionOptions.setCPUArenaAllocator(false);
+            decoderSessionOptions.setMemoryPatternOptimization(false);
+            decoderSessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT);
+            decoderSessionOptions.setIntraOpNumThreads(numThreads);
+            decoderSession = onnxEnv.createSession(decoderPath, decoderSessionOptions);
+
+            OrtSession.SessionOptions detokenizerSessionOptions = new OrtSession.SessionOptions();
+            detokenizerSessionOptions.registerCustomOpLibrary(OrtxPackage.getLibraryPath());
+            detokenizerSessionOptions.setCPUArenaAllocator(false);
+            detokenizerSessionOptions.setMemoryPatternOptimization(false);
+            detokenizerSession = onnxEnv.createSession(detokenizerPath, detokenizerSessionOptions);
+
+            sessionsLoaded = true;
+            Log.i("performance", "Whisper ONNX lazy-loaded in " + (System.currentTimeMillis() - t0) + "ms");
+        }
     }
 
     public void initializeEncoderSession() throws OrtException {
+        if (!sessionsLoaded) {
+            return; // Will apply latest reduced-RAM flag automatically when lazy-loaded
+        }
+        synchronized (sessionInitLock) {
+            initializeEncoderSessionInternal();
+        }
+    }
+
+    private void initializeEncoderSessionInternal() throws OrtException {
+        if (onnxEnv == null) {
+            onnxEnv = OrtEnvironment.getEnvironment();
+        }
         // release of encoder session in case of a restart
         if(encoderSession != null){
             encoderSession.close();
@@ -248,10 +294,14 @@ public class Recognizer extends NeuralNetworkApi {
             encoderSessionOptions.setCPUArenaAllocator(true);
             encoderSessionOptions.setMemoryPatternOptimization(true);
         }
+        encoderSessionOptions.setIntraOpNumThreads(Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors())));
         encoderSessionOptions.setSymbolicDimensionValue("batch_size", 1);
         encoderSessionOptions.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.NO_OPT);
         encoderSession = onnxEnv.createSession(encoderPath, encoderSessionOptions);
     }
+
+    private static final int MAX_PENDING_RECOGNITIONS = 3;
+    private final Object queueLock = new Object();
 
     /**
      * Recognizes the speech audio. This method should be called every time a chunk of byte buffer
@@ -260,44 +310,67 @@ public class Recognizer extends NeuralNetworkApi {
      * @param data The audio data.
      */
     public void recognize(final float[] data, int beamSize, final String languageCode) {
-        new Thread("recognizer"){
-            @Override
-            public void run() {
-                super.run();
-                synchronized (lock) {
-                    Log.e("recognizer","recognizingCalled");
-                    if (data != null) {
-                        dataToRecognize.addLast(new DataContainer(data, beamSize, languageCode));
-                        if (dataToRecognize.size() >= 1 && !recognizing) {
-                            recognize();
-                        }
-                    }
-                }
-            }
-        }.start();
+        if (data == null) return;
+        enqueueAndStartIfNeeded(new DataContainer(data, beamSize, languageCode));
     }
 
     public void recognize(final float[] data, int beamSize, final String languageCode1, final String languageCode2) {
-        new Thread("recognizer"){
-            @Override
-            public void run() {
-                super.run();
-                synchronized (lock) {
-                    Log.e("recognizer","recognizingCalled");
-                    if (data != null) {
-                        dataToRecognize.addLast(new DataContainer(data, beamSize, languageCode1, languageCode2));
-                        if (dataToRecognize.size() >= 1 && !recognizing) {
-                            recognize();
-                        }
-                    }
-                }
-            }
-        }.start();
+        if (data == null) return;
+        enqueueAndStartIfNeeded(new DataContainer(data, beamSize, languageCode1, languageCode2));
     }
 
-    private void recognize() {
-        recognizing = true;
-        DataContainer data = dataToRecognize.pollFirst();
+    private void enqueueAndStartIfNeeded(DataContainer item) {
+        final boolean shouldStartWorker;
+        synchronized (queueLock) {
+            // Cap pending audio segments so long seminars never build an unbounded RAM/latency backlog
+            while (dataToRecognize.size() >= MAX_PENDING_RECOGNITIONS) {
+                dataToRecognize.pollFirst();
+                Log.w("recognizer", "dropped stale queued audio segment to keep latency low");
+            }
+            dataToRecognize.addLast(item);
+            if (!recognizing) {
+                recognizing = true;
+                shouldStartWorker = true;
+            } else {
+                shouldStartWorker = false;
+            }
+        }
+        if (shouldStartWorker) {
+            new Thread("recognizer") {
+                @Override
+                public void run() {
+                    recognizeLoop();
+                }
+            }.start();
+        }
+    }
+
+    private void recognizeLoop() {
+        while (true) {
+            final DataContainer data;
+            synchronized (queueLock) {
+                data = dataToRecognize.pollFirst();
+                if (data == null) {
+                    recognizing = false;
+                    return;
+                }
+            }
+            synchronized (lock) {
+                recognizeSingle(data);
+            }
+        }
+    }
+
+    private void recognizeSingle(DataContainer data) {
+        if (!sessionsLoaded) {
+            try {
+                ensureSessionsInitialized();
+            } catch (Exception e) {
+                Log.e("recognizer", "Failed to lazy-load Whisper ONNX sessions: " + e.getMessage());
+                notifyError(new int[]{ErrorCodes.ERROR_LOADING_MODEL}, 0);
+                return;
+            }
+        }
         if (initSession != null && encoderSession != null && cacheInitSession != null && decoderSession != null && detokenizerSession != null) {
             if (data != null) {
                 //we convert data in an audioTensor and start the transcription
@@ -551,6 +624,7 @@ public class Recognizer extends NeuralNetworkApi {
                     //closing all results
                     outputs.close();
                     outputInit.close();
+                    outputsInit.close();
                     initResult.close();
 
                     android.util.Log.i("performance", "SPEECH RECOGNITION DONE IN: " + (SystemClock.elapsedRealtime() - startTimeInMs) + "ms");
@@ -561,18 +635,13 @@ public class Recognizer extends NeuralNetworkApi {
                 }
             }
         }
-        if (!dataToRecognize.isEmpty()){
-            recognize();
-        }else {
-            recognizing = false;
-        }
     }
 
     private String correctText(String text){
         String correctedText = text;
 
         //sometimes, even if timestamps are deactivated, Whisper insert those anyway (es. <|0.00|>), so we remove eventual timestamps
-        String regex = "<\\|[^>]*\\|> ";    //with this regex we remove all substrings of the form "<|something|> "
+        String regex = "<\\|[^>]*\\|>\\s*";    //with this regex we remove all substrings of the form "<|something|>"
         correctedText = correctedText.replaceAll(regex, "");
 
         //we remove eventual white space from both ends of the text
@@ -619,7 +688,9 @@ public class Recognizer extends NeuralNetworkApi {
     }
 
     public void stop(){
-        dataToRecognize.clear();
+        synchronized (queueLock) {
+            dataToRecognize.clear();
+        }
     }
 
     public void destroy() {
@@ -627,6 +698,9 @@ public class Recognizer extends NeuralNetworkApi {
     }
 
     public int getLanguageID(String language){
+        if (language != null && language.contains("-")) {
+            language = language.split("-")[0];
+        }
         for (int i = 0; i < LANGUAGES.length; i++) {
             if (LANGUAGES[i].equals(language)) {
                 return START_TOKEN_ID + i + 1;

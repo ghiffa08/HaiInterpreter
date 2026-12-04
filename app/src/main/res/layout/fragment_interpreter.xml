@@ -1,0 +1,410 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/container"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/surface_canvas"
+    android:fitsSystemWindows="true">
+
+    <android.widget.Toolbar
+        android:id="@+id/toolbarInterpreter"
+        android:layout_width="match_parent"
+        android:layout_height="?attr/actionBarSize"
+        android:popupTheme="@style/ThemeOverlay.AppCompat.Light"
+        android:theme="@style/Theme.Toolbar"
+        android:title=" "
+        android:titleTextColor="@color/black"
+        android:importantForAccessibility="noHideDescendants"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintHorizontal_bias="0"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintVertical_bias="0" />
+
+    <androidx.appcompat.widget.AppCompatImageButton
+        android:id="@+id/exitButton"
+        android:layout_width="40dp"
+        android:layout_height="40dp"
+        android:layout_marginStart="8dp"
+        android:background="@drawable/circle"
+        android:backgroundTint="@color/surface_peach"
+        android:padding="8dp"
+        android:scaleType="fitCenter"
+        android:src="@drawable/back_arrow_icon2"
+        android:tint="@color/primary"
+        android:visibility="visible"
+        android:contentDescription="@string/back"
+        app:layout_constraintBottom_toBottomOf="@+id/toolbarInterpreter"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="@+id/toolbarInterpreter" />
+
+    <nie.translator.rtranslator.tools.gui.AutoScrollTextView
+        android:id="@+id/title"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="10dp"
+        android:layout_marginEnd="6dp"
+        android:fontFamily="@font/nunito_semibold"
+        android:maxLines="1"
+        android:text="@string/title_fragment_interpreter"
+        android:textAppearance="@style/TextAppearance.AppCompat.Body1"
+        android:textColor="@color/black"
+        android:textSize="20sp"
+        android:textStyle="bold"
+        android:scrollHorizontally="true"
+        android:ellipsize="end"
+        app:layout_constraintBottom_toBottomOf="@+id/toolbarInterpreter"
+        app:layout_constraintEnd_toStartOf="@+id/micSourceToggle"
+        app:layout_constraintStart_toEndOf="@+id/exitButton"
+        app:layout_constraintTop_toTopOf="@+id/toolbarInterpreter" />
+
+    <!-- Peach Outlined Pill Badge (matching "5 ♥" pill in refrence-ui.jpg) -->
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/micSourceToggle"
+        style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+        android:layout_width="wrap_content"
+        android:layout_height="34dp"
+        android:layout_marginEnd="4dp"
+        android:paddingStart="10dp"
+        android:paddingEnd="10dp"
+        android:paddingTop="0dp"
+        android:paddingBottom="0dp"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:minWidth="0dp"
+        android:minHeight="0dp"
+        android:textSize="11sp"
+        android:textAllCaps="false"
+        android:fontFamily="@font/nunito_semibold"
+        android:textColor="@color/primary"
+        app:backgroundTint="@color/surface_peach"
+        app:strokeColor="@color/primary"
+        app:strokeWidth="1.5dp"
+        app:cornerRadius="17dp"
+        app:iconSize="15dp"
+        app:iconTint="@color/primary"
+        app:icon="@drawable/mic_icon"
+        android:text="@string/phone_mic"
+        android:contentDescription="@string/toast_phone_mic"
+        app:layout_constraintBottom_toBottomOf="@id/toolbarInterpreter"
+        app:layout_constraintEnd_toStartOf="@+id/soundButton"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <nie.translator.rtranslator.tools.gui.ButtonSound
+        android:id="@+id/soundButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="2dp"
+        android:backgroundTint="@android:color/transparent"
+        android:tint="@color/black"
+        android:contentDescription="@string/description_button_tts_manual"
+        app:layout_constraintBottom_toBottomOf="@id/toolbarInterpreter"
+        app:layout_constraintEnd_toStartOf="@+id/exportButton"
+        app:layout_constraintTop_toTopOf="parent"
+        app:srcCompat="@drawable/sound_manual_icon" />
+
+    <androidx.appcompat.widget.AppCompatImageButton
+        android:id="@+id/exportButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="2dp"
+        android:backgroundTint="@android:color/transparent"
+        android:tint="@color/black"
+        android:contentDescription="@string/export_transcript"
+        app:layout_constraintBottom_toBottomOf="@id/toolbarInterpreter"
+        app:layout_constraintEnd_toStartOf="@+id/clearButton"
+        app:layout_constraintTop_toTopOf="parent"
+        app:srcCompat="@drawable/ic_export" />
+
+    <androidx.appcompat.widget.AppCompatImageButton
+        android:id="@+id/clearButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="2dp"
+        android:backgroundTint="@android:color/transparent"
+        android:tint="@color/black"
+        android:contentDescription="@string/clear_transcript"
+        app:layout_constraintBottom_toBottomOf="@id/toolbarInterpreter"
+        app:layout_constraintEnd_toStartOf="@+id/settingsButton"
+        app:layout_constraintTop_toTopOf="parent"
+        app:srcCompat="@drawable/delete_icon" />
+
+    <androidx.appcompat.widget.AppCompatImageButton
+        android:id="@+id/settingsButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginEnd="8dp"
+        android:backgroundTint="@android:color/transparent"
+        android:tint="@color/black"
+        android:contentDescription="@string/title_activity_settings"
+        app:layout_constraintBottom_toBottomOf="@id/toolbarInterpreter"
+        app:layout_constraintEnd_toEndOf="@+id/toolbarInterpreter"
+        app:layout_constraintTop_toTopOf="parent"
+        app:srcCompat="@drawable/settings_icon" />
+
+    <!-- Vibrant Orange Hero Language Switcher Card (matching left phone banner in refrence-ui.jpg) -->
+    <androidx.constraintlayout.widget.ConstraintLayout
+        android:id="@+id/languageBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="14dp"
+        android:layout_marginEnd="14dp"
+        android:layout_marginTop="4dp"
+        android:background="@drawable/bg_hero_banner"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="12dp"
+        android:paddingBottom="12dp"
+        app:layout_constraintTop_toBottomOf="@+id/toolbarInterpreter"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <nie.translator.rtranslator.tools.gui.AutoScrollMaterialButton
+            android:id="@+id/first_lang_selector"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:backgroundTint="@color/white"
+            android:outlineProvider="none"
+            android:paddingStart="10dp"
+            android:paddingTop="11dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="11dp"
+            android:text="@string/loading"
+            android:textAllCaps="false"
+            android:textColor="@color/black"
+            android:fontFamily="@font/nunito_semibold"
+            android:theme="@style/Theme.MaterialComponents"
+            app:cornerRadius="22dp"
+            app:elevation="0dp"
+            app:layout_constraintStart_toStartOf="parent"
+            app:layout_constraintEnd_toStartOf="@+id/swapButton"
+            app:layout_constraintTop_toTopOf="parent"
+            app:layout_constraintBottom_toBottomOf="parent"
+            tools:text="English" />
+
+        <androidx.appcompat.widget.AppCompatImageButton
+            android:id="@+id/swapButton"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:layout_marginStart="10dp"
+            android:layout_marginEnd="10dp"
+            android:background="@drawable/circle"
+            android:backgroundTint="@color/bubble_orange_button"
+            android:tint="@color/white"
+            android:src="@drawable/invert_arrows"
+            android:contentDescription="@string/swap_languages"
+            app:layout_constraintStart_toEndOf="@+id/first_lang_selector"
+            app:layout_constraintEnd_toStartOf="@+id/second_lang_selector"
+            app:layout_constraintTop_toTopOf="parent"
+            app:layout_constraintBottom_toBottomOf="parent" />
+
+        <nie.translator.rtranslator.tools.gui.AutoScrollMaterialButton
+            android:id="@+id/second_lang_selector"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:backgroundTint="@color/white"
+            android:outlineProvider="none"
+            android:paddingStart="10dp"
+            android:paddingTop="11dp"
+            android:paddingEnd="10dp"
+            android:paddingBottom="11dp"
+            android:text="@string/loading"
+            android:textAllCaps="false"
+            android:textColor="@color/black"
+            android:fontFamily="@font/nunito_semibold"
+            android:theme="@style/Theme.MaterialComponents"
+            app:cornerRadius="22dp"
+            app:elevation="0dp"
+            app:layout_constraintStart_toEndOf="@+id/swapButton"
+            app:layout_constraintEnd_toEndOf="parent"
+            app:layout_constraintTop_toTopOf="parent"
+            app:layout_constraintBottom_toBottomOf="parent"
+            tools:text="Indonesian" />
+
+    </androidx.constraintlayout.widget.ConstraintLayout>
+
+    <!-- Live Event Status Indicator Pill (matching orange-outlined peach badge in refrence-ui.jpg) -->
+    <LinearLayout
+        android:id="@+id/statusPill"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
+        android:background="@drawable/bg_pill_peach_outline"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp"
+        android:layout_marginTop="8dp"
+        android:layout_marginBottom="4dp"
+        app:layout_constraintTop_toBottomOf="@+id/languageBar"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent">
+
+        <ImageView
+            android:id="@+id/statusIcon"
+            android:layout_width="9dp"
+            android:layout_height="9dp"
+            android:layout_marginEnd="7dp"
+            android:src="@drawable/dot_icon"
+            app:tint="@color/primary"
+            android:contentDescription="@null" />
+
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="@font/nunito_semibold"
+            android:textSize="12.5sp"
+            android:textColor="@color/primary"
+            android:text="@string/listening_speaker"
+            tools:text="Listening to speaker..." />
+    </LinearLayout>
+
+    <!-- Main Transcription Container on Warm Cream Canvas -->
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/cardViewContent"
+        style="@style/CustomCardViewStyle"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="4dp"
+        app:cardBackgroundColor="@color/surface_canvas"
+        app:cardElevation="0dp"
+        app:cardPreventCornerOverlap="false"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@+id/statusPill">
+
+        <androidx.constraintlayout.widget.ConstraintLayout
+            android:id="@+id/interpreter_main_container"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+
+            <include
+                android:id="@+id/includeVoice"
+                layout="@layout/fragment_voice_translation"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                app:layout_constraintBottom_toTopOf="@id/bottomBarCard"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent"
+                app:layout_constraintTop_toTopOf="parent" />
+
+            <!-- Bottom Floating Control Dock -->
+            <androidx.cardview.widget.CardView
+                android:id="@+id/bottomBarCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:cardBackgroundColor="@color/surface_card"
+                app:cardCornerRadius="0dp"
+                app:cardElevation="10dp"
+                app:layout_constraintBottom_toBottomOf="parent"
+                app:layout_constraintEnd_toEndOf="parent"
+                app:layout_constraintStart_toStartOf="parent">
+
+                <androidx.constraintlayout.widget.ConstraintLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="10dp"
+                    android:paddingBottom="14dp">
+
+                    <androidx.appcompat.widget.AppCompatImageButton
+                        android:id="@+id/fullscreenButton"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="28dp"
+                        android:background="@drawable/bg_pill_peach_outline"
+                        android:padding="12dp"
+                        android:tint="@color/primary"
+                        android:src="@drawable/fullscreen_icon"
+                        android:contentDescription="@string/fullscreen_mode"
+                        app:layout_constraintStart_toStartOf="parent"
+                        app:layout_constraintTop_toTopOf="@+id/centralMic"
+                        app:layout_constraintBottom_toBottomOf="@+id/centralMic" />
+
+                    <!-- Live Mic Toggle -->
+                    <LinearLayout
+                        android:id="@+id/centralMic"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:gravity="center"
+                        app:layout_constraintStart_toStartOf="parent"
+                        app:layout_constraintEnd_toEndOf="parent"
+                        app:layout_constraintTop_toTopOf="parent"
+                        app:layout_constraintBottom_toBottomOf="parent">
+
+                        <androidx.constraintlayout.widget.ConstraintLayout
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content">
+
+                            <nie.translator.rtranslator.tools.gui.ButtonMic
+                                android:id="@+id/buttonMic"
+                                android:layout_width="68dp"
+                                android:layout_height="68dp"
+                                android:background="@drawable/circle"
+                                android:backgroundTint="@color/primary"
+                                android:src="@drawable/mic_icon"
+                                app:tint="@color/accent_white"
+                                app:layout_constraintBottom_toBottomOf="parent"
+                                app:layout_constraintEnd_toEndOf="parent"
+                                app:layout_constraintStart_toStartOf="parent"
+                                app:layout_constraintTop_toTopOf="parent" />
+
+                            <View
+                                android:id="@+id/leftLine"
+                                android:layout_width="5dp"
+                                android:layout_height="19dp"
+                                android:layout_marginEnd="4dp"
+                                android:background="@drawable/rounded_line"
+                                android:visibility="gone"
+                                app:layout_constraintBottom_toBottomOf="@+id/buttonMic"
+                                app:layout_constraintEnd_toStartOf="@+id/centerLine"
+                                app:layout_constraintStart_toStartOf="@+id/buttonMic"
+                                app:layout_constraintTop_toTopOf="@+id/buttonMic" />
+
+                            <View
+                                android:id="@+id/centerLine"
+                                android:layout_width="5dp"
+                                android:layout_height="24dp"
+                                android:background="@drawable/rounded_line"
+                                android:visibility="gone"
+                                app:layout_constraintBottom_toBottomOf="@+id/buttonMic"
+                                app:layout_constraintEnd_toEndOf="@+id/buttonMic"
+                                app:layout_constraintStart_toStartOf="@+id/buttonMic"
+                                app:layout_constraintTop_toTopOf="@+id/buttonMic" />
+
+                            <View
+                                android:id="@+id/rightLine"
+                                android:layout_width="5dp"
+                                android:layout_height="12dp"
+                                android:layout_marginStart="4dp"
+                                android:background="@drawable/rounded_line"
+                                android:visibility="gone"
+                                app:layout_constraintBottom_toBottomOf="@+id/buttonMic"
+                                app:layout_constraintEnd_toEndOf="@+id/buttonMic"
+                                app:layout_constraintStart_toEndOf="@+id/centerLine"
+                                app:layout_constraintTop_toTopOf="@+id/buttonMic" />
+                        </androidx.constraintlayout.widget.ConstraintLayout>
+
+                        <TextView
+                            android:id="@+id/micLabel"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:fontFamily="@font/nunito_semibold"
+                            android:textSize="12sp"
+                            android:textColor="@color/dark_gray"
+                            android:text="@string/live_interpreter" />
+                    </LinearLayout>
+
+                </androidx.constraintlayout.widget.ConstraintLayout>
+            </androidx.cardview.widget.CardView>
+        </androidx.constraintlayout.widget.ConstraintLayout>
+    </com.google.android.material.card.MaterialCardView>
+
+</androidx.constraintlayout.widget.ConstraintLayout>

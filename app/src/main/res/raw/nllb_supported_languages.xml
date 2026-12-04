@@ -77,6 +77,10 @@
         <code_NLLB>hrv_Latn</code_NLLB>
     </language>
     <language>
+        <code>id</code>
+        <code_NLLB>ind_Latn</code_NLLB>
+    </language>
+    <language>
         <code>it</code>
         <code_NLLB>ita_Latn</code_NLLB>
     </language>

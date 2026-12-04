@@ -99,7 +99,7 @@ public abstract class VoiceTranslationService extends GeneralService {
     private PowerManager.WakeLock screenWakeLock;
 
     // variables
-    private ArrayList<GuiMessage> messages = new ArrayList<>(); // messages exchanged since the beginning of the service
+    protected ArrayList<GuiMessage> messages = new ArrayList<>(); // messages exchanged since the beginning of the service
     protected boolean isMicMute = false;
     protected boolean isAudioMute = false;
     protected boolean isEditTextOpen = false;
@@ -132,8 +132,10 @@ public abstract class VoiceTranslationService extends GeneralService {
                 //if (ttsEngine != null && shouldDeactivateMicDuringTTS() && ttsEngine.isEmpty() && !ttsEngine.isPaused()) {
                 notifyTTSStarted(String.valueOf(message.getMessageID()));
                 if(first) {
-                    if (isMicAutomatic) stopVoiceRecorder();
-                    notifyMicDeactivated();   // we notify the client
+                    if (isMicAutomatic && shouldDeactivateMicDuringTTS()) {
+                        stopVoiceRecorder();
+                        notifyMicDeactivated();   // we notify the client
+                    }
                 }
             }
 
@@ -233,7 +235,12 @@ public abstract class VoiceTranslationService extends GeneralService {
                 initializeVoiceRecorder();
             }
             if (mVoiceRecorder != null && !isMicMute) {
-                mVoiceRecorder.start();
+                // Recorder.start() performs stop()+start(), which resets the audio buffer.
+                // If capture is already running we must not restart it, otherwise the beginning
+                // of a sentence spoken while the previous one was being translated gets lost.
+                if (!mVoiceRecorder.isActive()) {
+                    mVoiceRecorder.start();
+                }
             }
         }
     }
@@ -298,6 +305,10 @@ public abstract class VoiceTranslationService extends GeneralService {
             }
         }
         messages.add(message);
+    }
+
+    public void clearMessages() {
+        messages.clear();
     }
 
     // other
@@ -490,7 +501,15 @@ public abstract class VoiceTranslationService extends GeneralService {
         super.notifyToClient(bundle);
     }
 
+    private long lastVolumeNotifyMillis = 0;
+    private static final long VOLUME_NOTIFY_INTERVAL_MILLIS = 66;  // ~15 updates/s is enough for the mic animation
+
     protected void notifyVolumeLevel(float volumeLevel) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastVolumeNotifyMillis < VOLUME_NOTIFY_INTERVAL_MILLIS) {
+            return;
+        }
+        lastVolumeNotifyMillis = now;
         Bundle bundle = new Bundle();
         bundle.clear();
         bundle.putInt("callback", ON_VOLUME_LEVEL);

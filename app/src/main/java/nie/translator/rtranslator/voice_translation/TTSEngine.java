@@ -112,8 +112,43 @@ public class TTSEngine {
     }
 
 
+    // ---- live catch-up mode (used by Interpreter mode, disabled by default) ----
+    private boolean liveCatchUp = false;
+    private int maxQueuedMessages = Integer.MAX_VALUE;
+    private float lastAppliedRate = -1f;
+
+    /**
+     * When enabled, the speech rate rises while a backlog of translations is waiting, and the oldest
+     * unspoken translations beyond {@code maxQueued} are dropped (they remain visible on screen).
+     * This keeps simultaneous interpretation close to real time instead of lagging minutes behind.
+     */
+    public void setLiveCatchUp(boolean enabled, int maxQueued) {
+        this.liveCatchUp = enabled;
+        this.maxQueuedMessages = enabled ? Math.max(1, maxQueued) : Integer.MAX_VALUE;
+        if (!enabled) applyRate(1.0f);
+    }
+
+    public void setForceLocalTts(boolean forceLocal) {
+        if (tts != null) {
+            tts.setForceLocalTts(forceLocal);
+        }
+    }
+
+    private void applyRate(float rate) {
+        if (tts != null && rate != lastAppliedRate) {
+            tts.setSpeechRate(rate);
+            lastAppliedRate = rate;
+        }
+    }
+
     public boolean speak(GuiMessage message, CustomLocale language){
         messageQueue.addLast(new Pair<>(message, language));
+        if (liveCatchUp) {
+            while (messageQueue.size() > maxQueuedMessages) {
+                Pair<GuiMessage, CustomLocale> dropped = messageQueue.pollFirst();
+                Log.i("tts_engine", "live catch-up: dropped stale utterance " + (dropped != null ? dropped.first.getMessageID() : -1));
+            }
+        }
         if (!messageQueue.isEmpty() && !speaking && !pause) {
             return speak();
         }
@@ -132,12 +167,13 @@ public class TTSEngine {
             if (pair != null && tts != null) {
                 if(listener != null) listener.onUtteranceStarting(pair.first, !wasSpeaking);
                 executingMessage = pair;
-                if (tts.getVoice() != null && pair.second.equals(new CustomLocale(tts.getVoice().getLocale()))) {
-                    tts.speak(pair.first.getMessage().getText(), queueMode, null, String.valueOf(pair.first.getMessageID()));
-                } else {
-                    tts.setLanguage(pair.second, context);
-                    tts.speak(pair.first.getMessage().getText(), queueMode, null, String.valueOf(pair.first.getMessageID()));
+                if (liveCatchUp) {
+                    int backlog = messageQueue.size();   // items still waiting after this one
+                    // Progressive speed-up: comfortable at 1x, nudge at 1-2 queued, sprint at 3+
+                    applyRate(backlog >= 3 ? 1.4f : (backlog == 2 ? 1.2f : (backlog == 1 ? 1.1f : 1.0f)));
                 }
+                tts.setLanguage(pair.second, context);
+                tts.speak(pair.first.getMessage().getText(), queueMode, null, String.valueOf(pair.first.getMessageID()));
                 return true;
             }else{
                 speaking = false;

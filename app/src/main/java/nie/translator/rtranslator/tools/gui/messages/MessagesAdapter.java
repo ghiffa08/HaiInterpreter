@@ -179,6 +179,12 @@ public class MessagesAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
         return messages;
     }
 
+    public void clear() {
+        int size = messages.size();
+        messages.clear();
+        notifyItemRangeRemoved(0, size);
+    }
+
     public long getPlayingMessageID() {
         return playingMessageID;
     }

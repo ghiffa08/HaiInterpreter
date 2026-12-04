@@ -28,10 +28,17 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.AdapterView;
 import android.widget.Toast;
 import android.widget.Toolbar;
+
+import java.text.SimpleDateFormat;
+import java.util.Date;
+
+import nie.translator.rtranslator.bluetooth.Message;
+import nie.translator.rtranslator.tools.AudioRoutingManager;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -84,6 +91,8 @@ public class WalkieTalkieFragment extends VoiceTranslationFragment {
     private MaterialButton firstLanguageSelector;
     private MaterialButton secondLanguageSelector;
     private AppCompatImageButton settingsButton;
+    private MaterialButton micSourceToggle;
+    private AppCompatImageButton exportButton;
     private ButtonSound sound;
     private long lastPressedLeftMic = -1;
     private long lastPressedRightMic = -1;
@@ -118,6 +127,8 @@ public class WalkieTalkieFragment extends VoiceTranslationFragment {
         secondLanguageSelector = view.findViewById(R.id.second_lang_selector);
         exitButton = view.findViewById(R.id.exitButton);
         sound = view.findViewById(R.id.soundButton);
+        micSourceToggle = view.findViewById(R.id.micSourceToggle);
+        exportButton = view.findViewById(R.id.exportButton);
         microphone = view.findViewById(R.id.buttonMic);
         microphone.initialize(this, view.findViewById(R.id.leftLine), view.findViewById(R.id.centerLine), view.findViewById(R.id.rightLine));
         leftMicrophone = view.findViewById(R.id.buttonMicFirst);
@@ -127,6 +138,35 @@ public class WalkieTalkieFragment extends VoiceTranslationFragment {
         leftMicLanguage = view.findViewById(R.id.textButton1);
         rightMicLanguage = view.findViewById(R.id.textButton2);
         settingsButton = view.findViewById(R.id.settingsButton);
+
+        updateMicToggleUi();
+
+        if (micSourceToggle != null) {
+            micSourceToggle.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    boolean current = AudioRoutingManager.isForceBuiltInMic(requireContext());
+                    boolean newValue = !current;
+                    AudioRoutingManager.setForceBuiltInMic(requireContext(), newValue);
+                    updateMicToggleUi();
+                    if (walkieTalkieServiceCommunicator != null) {
+                        walkieTalkieServiceCommunicator.updateAudioRouting();
+                    }
+                    int toastRes = newValue ? R.string.toast_phone_mic : R.string.toast_bt_mic;
+                    Toast.makeText(requireContext(), toastRes, Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
+
+        if (exportButton != null) {
+            exportButton.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    exportTranscript();
+                }
+            });
+        }
+
         description.setText(R.string.description_walkie_talkie);
         deactivateInputs(DeactivableButton.DEACTIVATED);
         //container.setVisibility(View.INVISIBLE);  //we make the UI invisible until the restore of the attributes from the service (to avoid instant changes of the UI).
@@ -545,12 +585,77 @@ public class WalkieTalkieFragment extends VoiceTranslationFragment {
             }else{  //we switched from manual to automatic
                 walkieTalkieServiceCommunicator.stopManualRecognition();
                 microphone.setMute(false);
-                leftMicrophone.setMute(true);
-                rightMicrophone.setMute(true);
             }
         }
     }
 
+    @Override
+    public void onResume() {
+        super.onResume();
+        if (getActivity() != null) {
+            getActivity().getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+        updateMicToggleUi();
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        if (getActivity() != null) {
+            getActivity().getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        }
+    }
+
+    private void updateMicToggleUi() {
+        if (micSourceToggle != null && getContext() != null) {
+            boolean forceBuiltIn = AudioRoutingManager.isForceBuiltInMic(getContext());
+            if (forceBuiltIn) {
+                micSourceToggle.setText(R.string.phone_mic);
+                micSourceToggle.setIconResource(R.drawable.mic_icon);
+                micSourceToggle.setContentDescription(getString(R.string.toast_phone_mic));
+            } else {
+                micSourceToggle.setText(R.string.bt_mic);
+                micSourceToggle.setIconResource(R.drawable.bluetooth);
+                micSourceToggle.setContentDescription(getString(R.string.toast_bt_mic));
+            }
+        }
+    }
+
+    private void exportTranscript() {
+        if (mAdapter == null || mAdapter.getItemCount() == 0) {
+            Toast.makeText(requireContext(), R.string.no_messages_to_export, Toast.LENGTH_SHORT).show();
+            return;
+        }
+
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault());
+        String timestamp = sdf.format(new Date());
+
+        StringBuilder sb = new StringBuilder();
+        sb.append("# HaiInterpreter Session - ").append(timestamp).append("\n\n");
+
+        ArrayList<GuiMessage> messages = mAdapter.getMessages();
+        for (GuiMessage guiMsg : messages) {
+            if (guiMsg == null) continue;
+            Message innerMsg = guiMsg.getMessage();
+            if (innerMsg == null) continue;
+
+            String sourceText = innerMsg.getTextToTranslate();
+            String translatedText = innerMsg.getText();
+
+            if (sourceText != null && !sourceText.trim().isEmpty()) {
+                sb.append("- **[Source]:** ").append(sourceText.trim()).append("\n");
+                sb.append("  **[Translated]:** ").append(translatedText != null ? translatedText.trim() : "").append("\n\n");
+            } else if (translatedText != null && !translatedText.trim().isEmpty()) {
+                sb.append("- **[Translated]:** ").append(translatedText.trim()).append("\n\n");
+            }
+        }
+
+        Intent sendIntent = new Intent(Intent.ACTION_SEND);
+        sendIntent.setType("text/plain");
+        sendIntent.putExtra(Intent.EXTRA_SUBJECT, "HaiInterpreter Session " + timestamp);
+        sendIntent.putExtra(Intent.EXTRA_TEXT, sb.toString());
+        startActivity(Intent.createChooser(sendIntent, getString(R.string.export_transcript)));
+    }
 
     private void showLanguageListDialog(final Global.LanguageNumber languageNumber) {
         String title = "";

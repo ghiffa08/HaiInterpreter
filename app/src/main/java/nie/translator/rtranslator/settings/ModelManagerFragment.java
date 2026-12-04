@@ -61,6 +61,7 @@ public class ModelManagerFragment extends Fragment {
     private static int WHISPER_RAM_CONSUMPTION_MB = 900;
     private static int WHISPER_RAM_CONSUMPTION_REDUCED_MB = 500;
     private static int MOZILLA_RAM_CONSUMPTION_MB = 100;  //todo: measure it better
+    private static int NLLB_RAM_CONSUMPTION_MB = 950;
     private static int HY_RAM_CONSUMPTION_MB = 1900;
     private static int MADLAD_RAM_CONSUMPTION_MB = 1800;
     private static int TATOEBA_RAM_CONSUMPTION_MB = 5;    //todo: measure it better
@@ -73,8 +74,10 @@ public class ModelManagerFragment extends Fragment {
     // gui
     private RadioGroupPlus radioGroup;
     private RadioButton radioMozilla;
+    private RadioButton radioNllb;
     private RadioButton radioHy;
     private RadioButton radioMadlad;
+    private ResourceManagerView nllbManagerView;
     private ResourceManagerView hyManagerView;
     private ResourceManagerView madladManagerView;
     private ResourceManagerView tatoebaManagerView;
@@ -105,8 +108,10 @@ public class ModelManagerFragment extends Fragment {
         super.onViewCreated(view, savedInstanceState);
         radioGroup = view.findViewById(R.id.model_radios);
         radioMozilla = view.findViewById(R.id.radioMozilla);
+        radioNllb = view.findViewById(R.id.radioNllb);
         radioHy = view.findViewById(R.id.radioHY);
         radioMadlad = view.findViewById(R.id.radioMadlad);
+        nllbManagerView = view.findViewById(R.id.modelNllb);
         hyManagerView = view.findViewById(R.id.modelHy);
         madladManagerView = view.findViewById(R.id.modelMadlad);
         tatoebaManagerView = view.findViewById(R.id.resourceTatoeba);
@@ -129,6 +134,7 @@ public class ModelManagerFragment extends Fragment {
 
         //initialize download manager
         downloadManager = new DownloadManager(global);
+        resourceManagers.put("nllbManager", new ResourceManager(activity, global.getNllbDownloadInfo(), nllbManagerView, downloadManager));
         resourceManagers.put("hyManager", new ResourceManager(activity, global.getHyMtDownloadInfo(), hyManagerView, downloadManager));
         resourceManagers.put("madladManager", new ResourceManager(activity, global.getMadladDownloadInfo(), madladManagerView, downloadManager));
         resourceManagers.put("tatoebaManager", new ResourceManager(activity, global.getTatoebaDownloadInfo(), tatoebaManagerView, downloadManager));
@@ -265,6 +271,10 @@ public class ModelManagerFragment extends Fragment {
                 radioGroup.check(R.id.radioMozilla);
                 switchMozillaForVoiceModes.setActivated(false);
                 break;
+            case Translator.NLLB:
+            case Translator.NLLB_CACHE:
+                radioGroup.check(R.id.radioNllb);
+                break;
             case Translator.MADLAD:
             case Translator.MADLAD_CACHE:
                 radioGroup.check(R.id.radioMadlad);
@@ -335,6 +345,8 @@ public class ModelManagerFragment extends Fragment {
         // check translation models
         int checkRadioId = radioGroup.getCheckedRadioButtonId();
         if(checkRadioId == R.id.radioMozilla && global.getTranslationMode() != Translator.MOZILLA) {
+            return true;
+        } else if(checkRadioId == R.id.radioNllb && global.getTranslationMode() != Translator.NLLB_CACHE) {
             return true;
         } else if(checkRadioId == R.id.radioHY && global.getTranslationMode() != Translator.HY_MT) {
             return true;
@@ -492,6 +504,13 @@ public class ModelManagerFragment extends Fragment {
                 listener.onFailure(new int[]{ApplySettingsStage.TRANSLATION_MODEL.ordinal(), ErrorCodes.NO_DOWNLOADED_RESOURCE}, Translator.MOZILLA);
                 return;
             }
+        } else if(checkRadioId == R.id.radioNllb) {
+            model = Translator.NLLB_CACHE;
+            ResourceManager nllbManager = resourceManagers.get("nllbManager");
+            if(nllbManager == null || !downloadManager.checkDownloadCompleted(nllbManager.getDownloadInfo())){
+                listener.onFailure(new int[]{ApplySettingsStage.TRANSLATION_MODEL.ordinal(), ErrorCodes.NO_DOWNLOADED_RESOURCE}, Translator.NLLB_CACHE);
+                return;
+            }
         } else if(checkRadioId == R.id.radioHY) {
             model = Translator.HY_MT;
             ResourceManager hyManager = resourceManagers.get("hyManager");
@@ -553,6 +572,12 @@ public class ModelManagerFragment extends Fragment {
         int checkRadioId = radioGroup.getCheckedRadioButtonId();
         if(checkRadioId == R.id.radioMozilla) {
             setRamUsageTranslation(MOZILLA_RAM_CONSUMPTION_MB);
+        } else if(checkRadioId == R.id.radioNllb) {
+            int ramUsed = NLLB_RAM_CONSUMPTION_MB;
+            if (switchMozillaForVoiceModes.isChecked()) {
+                ramUsed += MOZILLA_RAM_CONSUMPTION_MB;
+            }
+            setRamUsageTranslation(ramUsed);
         } else if(checkRadioId == R.id.radioHY) {
             int ramUsed = HY_RAM_CONSUMPTION_MB;
             if (switchMozillaForVoiceModes.isChecked()) {

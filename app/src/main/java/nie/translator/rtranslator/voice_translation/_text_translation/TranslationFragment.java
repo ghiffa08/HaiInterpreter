@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Rect;
 import android.os.Bundle;
+import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.text.Editable;
@@ -29,6 +30,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.widget.Toolbar;
 
+import androidx.activity.result.ActivityResultLauncher;
+import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.widget.AppCompatImageButton;
@@ -49,6 +52,7 @@ import nie.translator.rtranslator.R;
 import nie.translator.rtranslator.bluetooth.Message;
 import nie.translator.rtranslator.settings.SettingsActivity;
 import nie.translator.rtranslator.tools.CustomLocale;
+import nie.translator.rtranslator.tools.DeepMindClient;
 import nie.translator.rtranslator.tools.TTS;
 import nie.translator.rtranslator.tools.Tools;
 import nie.translator.rtranslator.tools.gui.GuiTools;
@@ -99,6 +103,40 @@ public class TranslationFragment extends Fragment {
     private ConstraintLayout outputContainer;
     private TextView resultTypeText;
     private TextView synonymsText;
+    @Nullable
+    private TextView deepmindStatusBadge;
+    @Nullable
+    private AppCompatImageButton micInputButton;
+    @Nullable
+    private String pendingVoiceTranslateText = null;
+    private final ActivityResultLauncher<Intent> voiceInputLauncher = registerForActivityResult(
+            new ActivityResultContracts.StartActivityForResult(),
+            result -> {
+                if (result.getResultCode() == android.app.Activity.RESULT_OK && result.getData() != null) {
+                    ArrayList<String> matches = result.getData().getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
+                    if (matches != null && !matches.isEmpty()) {
+                        String spoken = matches.get(0);
+                        if (spoken != null && !spoken.trim().isEmpty()) {
+                            String trimmed = spoken.trim();
+                            // If the fragment is currently started (visible), trigger immediately.
+                            // Otherwise store for onStart() to pick up.
+                            if (inputText != null && isResumed()) {
+                                inputText.setText(trimmed);
+                                inputText.setSelection(trimmed.length());
+                                triggerTranslationForText(trimmed);
+                            } else {
+                                pendingVoiceTranslateText = trimmed;
+                            }
+                        }
+                    }
+                }
+            }
+    );
+    private final DeepMindClient.EngineStatusListener engineStatusListener = (usingCloud, label) -> {
+        if (deepmindStatusBadge != null) {
+            deepmindStatusBadge.setText(label);
+        }
+    };
     private CustomAnimator animator = new CustomAnimator();
     private Animator colorAnimator = null;
     private int activatedColor = R.color.primary;
@@ -178,6 +216,34 @@ public class TranslationFragment extends Fragment {
         outputContainer = view.findViewById(R.id.outputContainer);
         resultTypeText = view.findViewById(R.id.resultTypeText);
         synonymsText = view.findViewById(R.id.synonymsText);
+        deepmindStatusBadge = view.findViewById(R.id.deepmindStatusBadge);
+        if (deepmindStatusBadge != null) {
+            deepmindStatusBadge.setOnClickListener(v -> {
+                if (activity != null) {
+                    Intent intent = new Intent(activity, SettingsActivity.class);
+                    intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(intent);
+                }
+            });
+        }
+        micInputButton = view.findViewById(R.id.buttonMicInput);
+        if (micInputButton != null) {
+            micInputButton.setOnClickListener(v -> {
+                if (activity == null || global == null) return;
+                CustomLocale srcLang = global.getFirstTextLanguage(true);
+                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+                if (srcLang != null) {
+                    intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, srcLang.toLanguageTag());
+                    intent.putExtra(RecognizerIntent.EXTRA_PROMPT, srcLang.getDisplayNameWithoutTTS());
+                }
+                try {
+                    voiceInputLauncher.launch(intent);
+                } catch (Exception e) {
+                    Toast.makeText(activity, "Speech input tidak tersedia di perangkat ini", Toast.LENGTH_SHORT).show();
+                }
+            });
+        }
         //we set the initial tag for the tts buttons
         ttsInputButton.setTag(R.drawable.sound_icon);
         ttsOutputButton.setTag(R.drawable.sound_icon);
@@ -210,7 +276,7 @@ public class TranslationFragment extends Fragment {
             @Override
             public void onClick(View view) {
                 if(!Global.ONLY_TEXT_TRANSLATION_MODE) {
-                    activity.setFragment(VoiceTranslationActivity.PAIRING_FRAGMENT, true);
+                    activity.setFragment(VoiceTranslationActivity.INTERPRETER_FRAGMENT, true);
                 }else{
                     Toast.makeText(global, "'Only text translation mode' is active", Toast.LENGTH_SHORT).show();
                 }
@@ -276,19 +342,8 @@ public class TranslationFragment extends Fragment {
             @Override
             public void onClick(View view) {
                 String text = inputText.getText().toString();
-
-                if(text.length() <= 0){   //test code  todo: remove before release
-                    text = "Also unlike 2014, there aren’t nearly as many loopholes. You can’t just buy a 150-watt incandescent or a three-way bulb — the ban covers any normal bulb that generates less than 45 lumens per watt, which pretty much rules out both incandescent and halogen tech in their entirety.";
-                    inputText.setText(text);
-                }
-
-                if(!text.isEmpty()) {
-                    CustomLocale firstLanguage = global.getFirstTextLanguage(true);
-                    CustomLocale secondLanguage = global.getSecondTextLanguage(true);
-                    //we deactivate translate button
-                    deactivateTranslationButton();  //todo: implement stop button instead of deactivation
-                    //we start the translation
-                    global.getTranslator().translate(text, firstLanguage, secondLanguage, global.getBeamSize(), true, Global.RTranslatorMode.TEXT_TRANSLATION_MODE);
+                if(!text.trim().isEmpty()) {
+                    triggerTranslationForText(text.trim());
                 }
             }
         });
@@ -362,6 +417,14 @@ public class TranslationFragment extends Fragment {
         setTextLanguageInfoForAccessibility(inputText, Global.LanguageNumber.FIRST);
         setTextLanguageInfoForAccessibility(outputText, Global.LanguageNumber.SECOND);
         setTextLanguageInfoForAccessibility(synonymsText, Global.LanguageNumber.SECOND);
+    }
+
+    private void triggerTranslationForText(@NonNull String text) {
+        if (global == null || global.getTranslator() == null) return;
+        CustomLocale firstLanguage = global.getFirstTextLanguage(true);
+        CustomLocale secondLanguage = global.getSecondTextLanguage(true);
+        deactivateTranslationButton();
+        global.getTranslator().translate(text, firstLanguage, secondLanguage, global.getBeamSize(), true, Global.RTranslatorMode.TEXT_TRANSLATION_MODE);
     }
 
     public void onStart() {
@@ -525,6 +588,17 @@ public class TranslationFragment extends Fragment {
         }
         //we attach the translate listener
         global.getTranslator().addCallback(translateListener);
+        if (pendingVoiceTranslateText != null && inputText != null) {
+            String spoken = pendingVoiceTranslateText;
+            pendingVoiceTranslateText = null;
+            inputText.setText(spoken);
+            inputText.setSelection(spoken.length());
+            triggerTranslationForText(spoken);
+        }
+        if (deepmindStatusBadge != null && activity != null) {
+            deepmindStatusBadge.setText(DeepMindClient.getStatusBadgeText(activity));
+            DeepMindClient.addStatusListener(engineStatusListener);
+        }
         //we attach the click listener for the language selectors
         firstLanguageSelector.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -630,13 +704,17 @@ public class TranslationFragment extends Fragment {
 
             @Override
             public void onDone(String s) {
-                if(((int) ttsInputButton.getTag()) == R.drawable.stop_icon){
-                    ttsInputButton.setImageResource(R.drawable.sound_icon);
-                    ttsInputButton.setTag(R.drawable.sound_icon);
-                }
-                if(((int) ttsOutputButton.getTag()) == R.drawable.stop_icon){
-                    ttsOutputButton.setImageResource(R.drawable.sound_icon);
-                    ttsOutputButton.setTag(R.drawable.sound_icon);
+                if (activity != null) {
+                    activity.runOnUiThread(() -> {
+                        if(((int) ttsInputButton.getTag()) == R.drawable.stop_icon){
+                            ttsInputButton.setImageResource(R.drawable.sound_icon);
+                            ttsInputButton.setTag(R.drawable.sound_icon);
+                        }
+                        if(((int) ttsOutputButton.getTag()) == R.drawable.stop_icon){
+                            ttsOutputButton.setImageResource(R.drawable.sound_icon);
+                            ttsOutputButton.setTag(R.drawable.sound_icon);
+                        }
+                    });
                 }
             }
 
@@ -780,12 +858,10 @@ public class TranslationFragment extends Fragment {
 
     public void speak(String text, CustomLocale language) {
         if (tts != null && tts.isActive()) {
-            if (tts.getVoice() != null && language.equals(new CustomLocale(tts.getVoice().getLocale()))) {
-                tts.speak(text, TextToSpeech.QUEUE_ADD, null, "c01");
-            } else {
-                tts.setLanguage(language, activity);
-                tts.speak(text, TextToSpeech.QUEUE_ADD, null, "c01");
-            }
+            tts.setLanguage(language, activity);
+            // QUEUE_FLUSH: stop any currently-playing speech before starting the new one.
+            // QUEUE_ADD would let repeated button taps stack unboundedly.
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "c01");
         }
     }
 
@@ -906,6 +982,7 @@ public class TranslationFragment extends Fragment {
         outputText.clearFocus();
         //we detach the translate listener
         global.getTranslator().removeCallback(translateListener);
+        DeepMindClient.removeStatusListener(engineStatusListener);
     }
 
     private void setFirstLanguage(CustomLocale language) {

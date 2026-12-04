@@ -31,6 +31,30 @@
         app:iconSpaceReserved="false" />
 
     <androidx.preference.PreferenceCategory
+        android:title="@string/preference_header_deepmind"
+        app:iconSpaceReserved="false"
+        app:allowDividerBelow="true">
+        <androidx.preference.Preference
+            android:key="deepmindModePref"
+            android:title="@string/preference_title_deepmind_mode"
+            app:iconSpaceReserved="false" />
+        <androidx.preference.Preference
+            android:key="deepmindApiKeyPref"
+            android:title="@string/preference_title_deepmind_api_key"
+            app:iconSpaceReserved="false" />
+        <androidx.preference.SwitchPreferenceCompat
+            android:defaultValue="true"
+            android:key="deepmindTtsEnabledPref"
+            android:title="@string/preference_title_deepmind_tts"
+            android:summary="@string/preference_description_deepmind_tts"
+            app:iconSpaceReserved="false" />
+        <androidx.preference.Preference
+            android:key="deepmindVoicePref"
+            android:title="@string/preference_title_deepmind_voice"
+            app:iconSpaceReserved="false" />
+    </androidx.preference.PreferenceCategory>
+
+    <androidx.preference.PreferenceCategory
         android:title="@string/general"
         app:iconSpaceReserved="false"
         app:allowDividerBelow="true">

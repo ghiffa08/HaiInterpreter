@@ -39,6 +39,7 @@ import nie.translator.rtranslator.downloader.DownloadInfo;
 import nie.translator.rtranslator.downloader.DownloadManager;
 import nie.translator.rtranslator.settings.SettingsActivity;
 import nie.translator.rtranslator.tools.CustomLocale;
+import nie.translator.rtranslator.tools.DeepMindClient;
 import nie.translator.rtranslator.tools.DownloaderTools;
 import nie.translator.rtranslator.tools.ErrorCodes;
 import nie.translator.rtranslator.tools.ImageActivity;
@@ -81,7 +82,7 @@ public class LoadingActivity extends GeneralActivity {
             splashScreen.setKeepOnScreenCondition(new SplashScreen.KeepOnScreenCondition() {
                 @Override
                 public boolean shouldKeepOnScreen() {
-                    return !showingError;
+                    return !showingError && !startingActivity;
                 }
             });
         }
@@ -90,9 +91,6 @@ public class LoadingActivity extends GeneralActivity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        // Update the original intent with the new one.
-        // This is used when this activity is launched when it is already running.
-        // If we don't set the newIntent, the new one passed in the launch is ignored.
         setIntent(intent);
     }
 
@@ -120,51 +118,56 @@ public class LoadingActivity extends GeneralActivity {
     }
 
     private boolean isFirstStart(){
-        if(!global.isFirstStart()){  //if first start == false, we check if it's the first start after an update from the version 2.0
-            // we check if there are some nllb files, if so we delete those and set foundNllb = true (this confirms that it's the first start after an update from the version 2.0)
-            boolean foundNllb = false;
-            DownloadGroupInfo nllbDownloadInfo = global.getNllbDownloadInfo();
-            for(DownloadInfo download : nllbDownloadInfo.downloadsInfo){
-                File file = new File(download.getDestinationCompletePath());
-                if(file.exists()){
-                    if(file.delete()) {
-                        foundNllb = true;
-                    }
-                }
-            }
-            // if foundNllb == true we add the initial download status to the saved download status in the preferences and then we set first start to true and return true,
-            // so the access activity will be started with the fragment started that will depend on the missing data.
-            if(foundNllb){
-                DownloadGroupInfo initialDownloadInfo = global.getInitialDownloadInfo();
-                int firsIncompleteDownload = -1;
-                if(!DownloadManager.getSavedDownloadStatus(this).contains(initialDownloadInfo)) {
-                    for (int i = 0; i < initialDownloadInfo.downloadsInfo.length; i++) {
-                        DownloadInfo download = initialDownloadInfo.downloadsInfo[i];
-                        File file = new File(download.getDestinationCompletePath());
-                        if (file.exists()) {
-                            download.setDownloadCompleted(true);
-                            if(download.shouldUnzip()) download.setUnzipped(true);
-                            if(download.shouldTestIntegrity()) download.setIntegrityTested(true);
-                        }else if(firsIncompleteDownload == -1){
-                            firsIncompleteDownload = i;
-                        }
-                    }
-                }
-                initialDownloadInfo.setRunningDownloadIndex(firsIncompleteDownload);
-                DownloaderTools.addDownloadGroupInfoPreference(this, initialDownloadInfo);
-                global.setFirstStart(true);
-                return true;
-            }else{
-                return false;
-            }
-        }else{
-            return true;
-        }
+        return global.isFirstStart();
     }
 
     private void initializeApp(boolean ignoreTTSError) {
         Log.i("app", "App initialization");
         adaptResourcesPreferencesToDownloads();
+        boolean useInstantLazyStartup = (DeepMindClient.getMode(this) == DeepMindClient.MODE_SMART_HYBRID && DeepMindClient.hasApiKey(this));
+        if (useInstantLazyStartup) {
+            // Instant UI-First Launch (<0.2s): defer local ONNX models until offline fallback is actually needed
+            global.initializeTranslator(new Translator.GeneralListener() {
+                @Override
+                public void onSuccess() {
+                    NeuralNetworkApi.InitListener speechRecognizerInitListener = new NeuralNetworkApi.InitListener() {
+                        @Override
+                        public void onInitializationFinished() {
+                            global.setModelsLoaded(true);
+                            // Warm TTS supported languages cache asynchronously in background
+                            global.getLanguagesAndCheckTTS(false, true, new Global.GetLocalesListListener() {
+                                @Override
+                                public void onSuccess(ArrayList<CustomLocale> result) {}
+                                @Override
+                                public void onFailure(int[] reasons, long value) {}
+                            });
+                            if (isVisible) {
+                                startVoiceTranslationActivity();
+                            }
+                        }
+
+                        @Override
+                        public void onError(int[] reasons, long value) {
+                            global.deleteSpeechRecognizer();
+                            LoadingActivity.this.onFailure(reasons, value);
+                        }
+                    };
+                    if (Global.ONLY_TEXT_TRANSLATION_MODE) {
+                        speechRecognizerInitListener.onInitializationFinished();
+                    } else {
+                        global.initializeSpeechRecognizer(speechRecognizerInitListener, true);
+                    }
+                }
+
+                @Override
+                public void onFailure(int[] reasons, long value) {
+                    global.deleteTranslator();
+                    LoadingActivity.this.onFailure(reasons, value);
+                }
+            }, true);
+            return;
+        }
+
         global.getLanguagesAndCheckTTS(false, ignoreTTSError, new Global.GetLocalesListListener() {
             @Override
             public void onSuccess(ArrayList<CustomLocale> result) {
@@ -271,6 +274,12 @@ public class LoadingActivity extends GeneralActivity {
                     return false;
                 }
                 break;
+            case Translator.NLLB:
+            case Translator.NLLB_CACHE:
+                if(!downloadManager.checkDownloadCompleted(global.getNllbDownloadInfo())){
+                    return false;
+                }
+                break;
             case Translator.HY_MT:
                 if(!downloadManager.checkDownloadCompleted(global.getHyMtDownloadInfo())){
                     return false;
@@ -314,6 +323,9 @@ public class LoadingActivity extends GeneralActivity {
         if(checkMozillaModelsPresence(downloadManager)){
             availableModels.add(Translator.MOZILLA);
         }
+        if(downloadManager.checkDownloadCompleted(global.getNllbDownloadInfo())){
+            availableModels.add(Translator.NLLB_CACHE);
+        }
         if(downloadManager.checkDownloadCompleted(global.getHyMtDownloadInfo())){
             availableModels.add(Translator.HY_MT);
         }
@@ -324,6 +336,8 @@ public class LoadingActivity extends GeneralActivity {
             int newTranslationMode = -1;
             if(availableModels.contains(Translator.MOZILLA)){
                 newTranslationMode = Translator.MOZILLA;
+            }else if(availableModels.contains(Translator.NLLB_CACHE)){
+                newTranslationMode = Translator.NLLB_CACHE;
             }else if(availableModels.contains(Translator.HY_MT)){
                 newTranslationMode = Translator.HY_MT;
             }else if(availableModels.contains(Translator.MADLAD_CACHE)){

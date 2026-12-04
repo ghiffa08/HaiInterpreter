@@ -66,6 +66,8 @@ import nie.translator.rtranslator.voice_translation._conversation_mode._conversa
 import nie.translator.rtranslator.voice_translation._conversation_mode._conversation.ConversationService;
 import nie.translator.rtranslator.voice_translation._conversation_mode._conversation.main.ConversationMainFragment;
 import nie.translator.rtranslator.voice_translation._conversation_mode.communication.ConversationBluetoothCommunicator;
+import nie.translator.rtranslator.voice_translation._interpreter_mode.InterpreterFragment;
+import nie.translator.rtranslator.voice_translation._interpreter_mode.InterpreterService;
 import nie.translator.rtranslator.voice_translation._text_translation.TranslationFragment;
 import nie.translator.rtranslator.voice_translation._walkie_talkie_mode._walkie_talkie.WalkieTalkieFragment;
 import nie.translator.rtranslator.voice_translation._walkie_talkie_mode._walkie_talkie.WalkieTalkieService;
@@ -80,6 +82,7 @@ public class VoiceTranslationActivity extends GeneralActivity {
     public static final int CONVERSATION_FRAGMENT = 1;
     public static final int WALKIE_TALKIE_FRAGMENT = 2;
     public static final int TRANSLATION_FRAGMENT = 3;
+    public static final int INTERPRETER_FRAGMENT = 4;
     public static final int DEFAULT_FRAGMENT = TRANSLATION_FRAGMENT;
     //objects
     private Global global;
@@ -87,9 +90,11 @@ public class VoiceTranslationActivity extends GeneralActivity {
     private int currentFragment = -1;
     private boolean startingPairing = false;   //used to start Pairing Mode after bluetooth permissions are granted
     private boolean startingWalkieTalkie = false;   //used to start WalkieTalkie Mode after bluetooth permissions are granted
+    private boolean startingInterpreter = false;   //used to start Interpreter Mode after voice permissions are granted
     private ArrayList<Callback> clientsCallbacks = new ArrayList<>();
     private ArrayList<CustomServiceConnection> conversationServiceConnections = new ArrayList<>();
     private ArrayList<CustomServiceConnection> walkieTalkieServiceConnections = new ArrayList<>();
+    private ArrayList<CustomServiceConnection> interpreterServiceConnections = new ArrayList<>();
     private Handler mainHandler;  // handler that can be used to post to the main thread
     @Nullable
     private Notification currentNotification = null;
@@ -230,8 +235,9 @@ public class VoiceTranslationActivity extends GeneralActivity {
                 break;
             }
             case WALKIE_TALKIE_FRAGMENT: {
-                // possible stop of the Conversation Service
+                // possible stop of the Conversation and Interpreter Service
                 stopConversationService();
+                stopInterpreterService();
                 // possible destroy of BluetoothCommunicator
                 global.destroyBluetoothCommunicator(null);
                 // possible setting of the fragment
@@ -254,10 +260,34 @@ public class VoiceTranslationActivity extends GeneralActivity {
                 }
                 break;
             }
-            case TRANSLATION_FRAGMENT:{
-                // possible stop of the Conversation and WalkieTalkie Service
+            case INTERPRETER_FRAGMENT: {
+                // possible stop of Conversation and WalkieTalkie Service
                 stopConversationService();
                 stopWalkieTalkieService();
+                global.destroyBluetoothCommunicator(null);
+                if (getCurrentFragmentId() != INTERPRETER_FRAGMENT) {
+                    if (Tools.hasPermissions(this, Global.REQUIRED_PERMISSIONS_VOICE) || !requestPermission) {
+                        InterpreterFragment interpreterFragment = new InterpreterFragment();
+                        FragmentTransaction transaction = getSupportFragmentManager().beginTransaction();
+                        Bundle bundle = new Bundle();
+                        bundle.putBoolean("firstStart", true);
+                        interpreterFragment.setArguments(bundle);
+                        transaction.setTransition(FragmentTransaction.TRANSIT_FRAGMENT_OPEN);
+                        transaction.replace(R.id.fragment_container, interpreterFragment);
+                        transaction.commit();
+                        currentFragment = INTERPRETER_FRAGMENT;
+                        saveFragment();
+                    } else {
+                        showPermissionDialog(INTERPRETER_FRAGMENT);
+                    }
+                }
+                break;
+            }
+            case TRANSLATION_FRAGMENT:{
+                // possible stop of the Conversation, WalkieTalkie, and Interpreter Service
+                stopConversationService();
+                stopWalkieTalkieService();
+                stopInterpreterService();
                 // possible destroy of BluetoothCommunicator
                 global.destroyBluetoothCommunicator(null);
                 // possible setting of the fragment
@@ -309,6 +339,9 @@ public class VoiceTranslationActivity extends GeneralActivity {
                 }
                 if (currentFragment.getClass().equals(TranslationFragment.class)) {
                     return TRANSLATION_FRAGMENT;
+                }
+                if (currentFragment.getClass().equals(InterpreterFragment.class)) {
+                    return INTERPRETER_FRAGMENT;
                 }
             }
         }
@@ -439,6 +472,8 @@ public class VoiceTranslationActivity extends GeneralActivity {
             text.setText(getString(R.string.description_permission_walkietalkie));
         } else if(mode == CONVERSATION_FRAGMENT){
             text.setText(getString(R.string.description_permission_conversation));
+        } else if(mode == INTERPRETER_FRAGMENT){
+            text.setText(getString(R.string.description_permission_interpreter));
         }
 
         continueButton.setOnClickListener(new View.OnClickListener() {
@@ -450,6 +485,9 @@ public class VoiceTranslationActivity extends GeneralActivity {
                     requestPermissions(Global.REQUIRED_PERMISSIONS_PAIRING, Global.REQUEST_CODE_PERMISSIONS_PAIRING);
                 }else if(mode == WALKIE_TALKIE_FRAGMENT){
                     startingWalkieTalkie = true;
+                    requestPermissions(Global.REQUIRED_PERMISSIONS_VOICE, Global.REQUEST_CODE_PERMISSIONS_WALKIETALKIE);
+                }else if(mode == INTERPRETER_FRAGMENT){
+                    startingInterpreter = true;
                     requestPermissions(Global.REQUIRED_PERMISSIONS_VOICE, Global.REQUEST_CODE_PERMISSIONS_WALKIETALKIE);
                 }else if(mode == CONVERSATION_FRAGMENT){
                     requestPermissions(Global.REQUIRED_PERMISSIONS_VOICE, Global.REQUEST_CODE_PERMISSIONS_CONVERSATION);
@@ -513,6 +551,7 @@ public class VoiceTranslationActivity extends GeneralActivity {
                     if(fragment instanceof VoiceTranslationFragment) ((VoiceTranslationFragment) fragment).onMicPermissionResult(false);
                     Toast.makeText(global,  getString(R.string.error_missing_mic_permissions_walkietalkie), Toast.LENGTH_LONG).show();
                     startingWalkieTalkie = false;
+                    startingInterpreter = false;
                     if(currentFragment == -1){
                         setFragment(DEFAULT_FRAGMENT);
                     }
@@ -525,6 +564,10 @@ public class VoiceTranslationActivity extends GeneralActivity {
             if(startingWalkieTalkie) {
                 startingWalkieTalkie = false;
                 setFragment(WALKIE_TALKIE_FRAGMENT);
+            }
+            if(startingInterpreter) {
+                startingInterpreter = false;
+                setFragment(INTERPRETER_FRAGMENT);
             }
         }
 
@@ -577,6 +620,8 @@ public class VoiceTranslationActivity extends GeneralActivity {
                     showConfirmExitDialog(confirmExitListener);
                 }
             } else if (fragment instanceof WalkieTalkieFragment) {
+                setFragment(DEFAULT_FRAGMENT);
+            } else if (fragment instanceof InterpreterFragment) {
                 setFragment(DEFAULT_FRAGMENT);
             } else if (fragment instanceof PairingFragment) {
                 setFragment(DEFAULT_FRAGMENT);
@@ -711,6 +756,59 @@ public class VoiceTranslationActivity extends GeneralActivity {
         stopService(new Intent(this, WalkieTalkieService.class));
     }
 
+    public void startInterpreterService(Notification notification, final Global.ResponseListener responseListener) {
+        if(notification == null) notification = buildNotification(INTERPRETER_FRAGMENT);
+        final Intent intent = new Intent(this, InterpreterService.class);
+        CustomLocale firstLanguage = global.getFirstLanguage(false);
+        intent.putExtra("sourceLanguage", firstLanguage);
+        CustomLocale secondLanguage = global.getSecondLanguage(false);
+        intent.putExtra("targetLanguage", secondLanguage);
+        if(NotificationManagerCompat.from(VoiceTranslationActivity.this).areNotificationsEnabled()) {
+            intent.putExtra("notification", notification);
+        }
+        startService(intent);
+        if(responseListener != null) responseListener.onSuccess();
+    }
+
+    public synchronized void connectToInterpreterService(final VoiceTranslationService.VoiceTranslationServiceCallback callback, final ServiceCommunicatorListener responseListener) {
+        startInterpreterService(buildNotification(INTERPRETER_FRAGMENT), new Global.ResponseListener() {
+            @Override
+            public void onSuccess() {
+                CustomServiceConnection interpreterServiceConnection = new CustomServiceConnection(new InterpreterService.InterpreterServiceCommunicator(connectionId));
+                connectionId++;
+                interpreterServiceConnection.addCallbacks(callback, responseListener);
+                interpreterServiceConnections.add(interpreterServiceConnection);
+                bindService(new Intent(VoiceTranslationActivity.this, InterpreterService.class), interpreterServiceConnection, BIND_ABOVE_CLIENT);
+            }
+
+            @Override
+            public void onFailure(int[] reasons, long value) {
+                responseListener.onFailure(reasons, value);
+            }
+        });
+    }
+
+    public void disconnectFromInterpreterService(InterpreterService.InterpreterServiceCommunicator interpreterServiceCommunicator) {
+        int index = -1;
+        boolean found = false;
+        for (int i = 0; i < interpreterServiceConnections.size() && !found; i++) {
+            if (interpreterServiceConnections.get(i).getServiceCommunicator().equals(interpreterServiceCommunicator)) {
+                index = i;
+                found = true;
+            }
+        }
+        if (index != -1) {
+            CustomServiceConnection serviceConnection = interpreterServiceConnections.remove(index);
+            unbindService(serviceConnection);
+            serviceConnection.onServiceDisconnected();
+        }
+    }
+
+    public void stopInterpreterService() {
+        currentNotification = null;
+        stopService(new Intent(this, InterpreterService.class));
+    }
+
     //notification
     private Notification buildNotification(int clickAction) {
         String channelID = "service_background_notification";
@@ -724,6 +822,14 @@ public class VoiceTranslationActivity extends GeneralActivity {
         if (clickAction == CONVERSATION_FRAGMENT) {
             builder.setContentTitle(getString(R.string.title_fragment_conversation))
                     .setContentText(getString(R.string.conversation_mode_running))
+                    .setContentIntent(resultPendingIntent)
+                    .setSmallIcon(R.drawable.mic_icon)
+                    .setOngoing(true)
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setChannelId(channelID);
+        } else if (clickAction == INTERPRETER_FRAGMENT) {
+            builder.setContentTitle(getString(R.string.title_fragment_interpreter))
+                    .setContentText(getString(R.string.interpreter_mode_running))
                     .setContentIntent(resultPendingIntent)
                     .setSmallIcon(R.drawable.mic_icon)
                     .setOngoing(true)

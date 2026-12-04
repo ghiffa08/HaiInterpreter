@@ -31,7 +31,9 @@ import nie.translator.rtranslator.Global;
 import nie.translator.rtranslator.bluetooth.Message;
 import nie.translator.rtranslator.bluetooth.Peer;
 import nie.translator.rtranslator.tools.CustomLocale;
+import nie.translator.rtranslator.tools.DeepMindClient;
 import nie.translator.rtranslator.tools.ErrorCodes;
+import nie.translator.rtranslator.tools.SpeechTextFilter;
 import nie.translator.rtranslator.tools.Tools;
 import nie.translator.rtranslator.tools.gui.messages.GuiMessage;
 import nie.translator.rtranslator.voice_translation.VoiceTranslationService;
@@ -44,7 +46,7 @@ import nie.translator.rtranslator.voice_translation.neural_networks.voice.Record
 
 
 public class WalkieTalkieService extends VoiceTranslationService {
-    private static final int TIME_BEFORE_REACTIVATING_TTS_AFTER_VOICE_END = 500;
+    private static final int TIME_BEFORE_REACTIVATING_TTS_AFTER_VOICE_END = 250;
     //properties
     public static final int SPEECH_BEAM_SIZE = 1;
     public static final int TRANSLATOR_BEAM_SIZE = 1;
@@ -62,6 +64,7 @@ public class WalkieTalkieService extends VoiceTranslationService {
     public static final int STOP_RECOGNIZING_SECOND_LANGUAGE = 31;
     public static final int START_RECOGNIZING_AUTO_LANGUAGE = 32;
     public static final int STOP_RECOGNIZING_AUTO_LANGUAGE = 33;
+    public static final int UPDATE_AUDIO_ROUTING = 34;
     // callbacks
     public static final int ON_FIRST_LANGUAGE = 22;
     public static final int ON_SECOND_LANGUAGE = 23;
@@ -73,6 +76,7 @@ public class WalkieTalkieService extends VoiceTranslationService {
     private Recognizer speechRecognizer;
     private CustomLocale firstLanguage;
     private CustomLocale secondLanguage;
+    private volatile long lastUtteranceMillis = -1;
     private Translator.TranslateListener firstResultTranslateListener;
     private Translator.TranslateListener secondResultTranslateListener;
 
@@ -96,6 +100,7 @@ public class WalkieTalkieService extends VoiceTranslationService {
                                 SharedPreferences sharedPreferences = WalkieTalkieService.this.getSharedPreferences("default", Context.MODE_PRIVATE);
                                 SharedPreferences.Editor editor = sharedPreferences.edit();
                                 editor.putBoolean("walkieTalkieAutoTTS", true);
+                                editor.putBoolean("interpreterAutoTTS", true);
                                 editor.apply();
                                 break;
                             }
@@ -104,6 +109,7 @@ public class WalkieTalkieService extends VoiceTranslationService {
                                 SharedPreferences sharedPreferences = WalkieTalkieService.this.getSharedPreferences("default", Context.MODE_PRIVATE);
                                 SharedPreferences.Editor editor = sharedPreferences.edit();
                                 editor.putBoolean("walkieTalkieAutoTTS", false);
+                                editor.putBoolean("interpreterAutoTTS", false);
                                 editor.apply();
                                 if(ttsEngine != null) {
                                     ttsEngine.stop();
@@ -112,13 +118,13 @@ public class WalkieTalkieService extends VoiceTranslationService {
                             }
                             case CHANGE_FIRST_LANGUAGE:
                                 CustomLocale newFirstLanguage = (CustomLocale) message.getData().getSerializable("language");
-                                if (!firstLanguage.equals(newFirstLanguage)) {
+                                if (newFirstLanguage != null && !newFirstLanguage.equals(firstLanguage)) {
                                     firstLanguage = newFirstLanguage;
                                 }
                                 break;
                             case CHANGE_SECOND_LANGUAGE:
                                 CustomLocale newSecondLanguage = (CustomLocale) message.getData().getSerializable("language");
-                                if (!secondLanguage.equals(newSecondLanguage)) {
+                                if (newSecondLanguage != null && !newSecondLanguage.equals(secondLanguage)) {
                                     secondLanguage = newSecondLanguage;
                                 }
                                 break;
@@ -221,6 +227,11 @@ public class WalkieTalkieService extends VoiceTranslationService {
                                     mVoiceRecorder.stopRecording();
                                 }
                                 break;
+                            case UPDATE_AUDIO_ROUTING:
+                                if(mVoiceRecorder != null) {
+                                    mVoiceRecorder.updateAudioRouting();
+                                }
+                                break;
                         }
                     }
                 }
@@ -241,22 +252,85 @@ public class WalkieTalkieService extends VoiceTranslationService {
 
             @Override
             public void onVoice(@NonNull float[] data, int size) {
-                super.onVoice(data,size);
-                if(manualRecognizingFirstLanguage){
-                    // we start the speech recognition in only the first language
-                    speechRecognizer.recognize(data, SPEECH_BEAM_SIZE, firstLanguage.getCode());
+                super.onVoice(data, size);
+                final int sampleRate = getVoiceRecorderSampleRate() > 0 ? getVoiceRecorderSampleRate() : Recorder.SAMPLE_RATE_CANDIDATES[0];
+                lastUtteranceMillis = size * 1000L / sampleRate;
+                final boolean isFirst = manualRecognizingFirstLanguage;
+                final boolean isSecond = manualRecognizingSecondLanguage;
+                final boolean isAutoManual = manualRecognizingAutoLanguage;
+                final boolean isAuto = !isFirst && !isSecond && !isAutoManual && isMicAutomatic;
 
-                } else if (manualRecognizingSecondLanguage) {
-                    // we start the speech recognition in only the second language
-                    speechRecognizer.recognize(data, SPEECH_BEAM_SIZE, secondLanguage.getCode());
+                if (!isFirst && !isSecond && !isAutoManual && !isAuto) {
+                    return;
+                }
+                if (isAuto && SpeechTextFilter.isTooShort(size, sampleRate)) {
+                    Log.d("walkieTalkie", "skipped too short utterance (" + lastUtteranceMillis + "ms)");
+                    return;
+                }
 
-                }else if(manualRecognizingAutoLanguage){
-                    // we start the speech recognition in both languages
-                    speechRecognizer.recognize(data, SPEECH_BEAM_SIZE, firstLanguage.getCode(), secondLanguage.getCode());
+                // Defensive copy: Recorder reuses the buffer array across callbacks, so we must
+                // copy before dispatching to any background thread to avoid a data race.
+                final int audioLen = Math.min(size, data.length);
+                final float[] audioCopy = java.util.Arrays.copyOf(data, audioLen);
 
-                }else if(isMicAutomatic) {
-                    // we start the speech recognition in both languages
-                    speechRecognizer.recognize(data, SPEECH_BEAM_SIZE, firstLanguage.getCode(), secondLanguage.getCode());
+                if (DeepMindClient.shouldTryCloud(WalkieTalkieService.this)) {
+                    final CustomLocale snapFirst = firstLanguage;
+                    final CustomLocale snapSecond = secondLanguage;
+                    final CustomLocale fixedSrc = isFirst ? snapFirst : (isSecond ? snapSecond : null);
+                    final CustomLocale fixedTgt = isFirst ? snapSecond : (isSecond ? snapFirst : null);
+
+                    DeepMindClient.getVoiceExecutor().execute(() -> {
+                        DeepMindClient.VoiceTranslationResult res = DeepMindClient.transcribeAndTranslateAudio(
+                                WalkieTalkieService.this, audioCopy, audioLen, sampleRate,
+                                fixedSrc, fixedTgt, snapFirst, snapSecond
+                        );
+                        if (res != null) {
+                            mainHandler.post(() -> {
+                                manualRecognizingFirstLanguage = false;
+                                manualRecognizingSecondLanguage = false;
+                                manualRecognizingAutoLanguage = false;
+                                if (res.isEmpty || isInvalidRecognition(res.transcript)) {
+                                    Log.i("walkieTalkie", "DeepMind skipped empty/noise utterance");
+                                    startVoiceRecorder();
+                                    notifyMicActivated();
+                                    return;
+                                }
+                                boolean useFirst = isFirst || (!isSecond && res.detectedSlot == 1);
+                                CustomLocale inLang = useFirst ? snapFirst : snapSecond;
+                                CustomLocale outLang = useFirst ? snapSecond : snapFirst;
+                                Translator.TranslateListener targetListener = useFirst ? firstResultTranslateListener : secondResultTranslateListener;
+                                long resultId = translator != null ? translator.incrementCurrentResultID() : System.currentTimeMillis();
+                                targetListener.onTranslatedText(
+                                        res.transcript,
+                                        res.translation,
+                                        null,
+                                        resultId,
+                                        true,
+                                        Translator.TranslateListener.ResultType.NORMAL,
+                                        inLang,
+                                        outLang
+                                );
+                            });
+                        } else {
+                            // Seamless fallback to local Whisper + local Translator
+                            dispatchLocalRecognition(audioCopy, isFirst, isSecond, isAutoManual, isAuto, snapFirst, snapSecond);
+                        }
+                    });
+                    return;
+                }
+
+                dispatchLocalRecognition(audioCopy, isFirst, isSecond, isAutoManual, isAuto, firstLanguage, secondLanguage);
+            }
+
+            private void dispatchLocalRecognition(float[] audioCopy, boolean isFirst, boolean isSecond, boolean isAutoManual, boolean isAuto,
+                                                CustomLocale snapFirst, CustomLocale snapSecond) {
+                if (speechRecognizer == null) return;
+                if (isFirst) {
+                    speechRecognizer.recognize(audioCopy, SPEECH_BEAM_SIZE, snapFirst.getCode());
+                } else if (isSecond) {
+                    speechRecognizer.recognize(audioCopy, SPEECH_BEAM_SIZE, snapSecond.getCode());
+                } else if (isAutoManual || isAuto) {
+                    speechRecognizer.recognize(audioCopy, SPEECH_BEAM_SIZE, snapFirst.getCode(), snapSecond.getCode());
                 }
             }
 
@@ -421,11 +495,16 @@ public class WalkieTalkieService extends VoiceTranslationService {
         final CustomLocale finalFirstLanguage = this.firstLanguage;
         final CustomLocale finalSecondLanguage = this.secondLanguage;
 
-        //getGroup the languages
-        firstLanguage = (CustomLocale) intent.getSerializableExtra("firstLanguage");
-        secondLanguage = (CustomLocale) intent.getSerializableExtra("secondLanguage");
+        if (intent != null) {
+            CustomLocale f = (CustomLocale) intent.getSerializableExtra("firstLanguage");
+            CustomLocale s = (CustomLocale) intent.getSerializableExtra("secondLanguage");
+            if (f != null) firstLanguage = f;
+            if (s != null) secondLanguage = s;
+        }
+        if (firstLanguage == null) firstLanguage = ((Global) getApplication()).getFirstLanguage(true);
+        if (secondLanguage == null) secondLanguage = ((Global) getApplication()).getSecondLanguage(true);
 
-        if(finalFirstLanguage==null || finalSecondLanguage==null ) {  //se è il primo avvio
+        if((finalFirstLanguage==null || finalSecondLanguage==null) && speechRecognizer != null) {  //se è il primo avvio
             //we attach the speech recognition callbacks
             speechRecognizer.addMultiCallback(speechRecognizerCallback);
             speechRecognizer.addCallback(speechRecognizerSingleCallback);
@@ -436,20 +515,39 @@ public class WalkieTalkieService extends VoiceTranslationService {
     @Override
     public void onDestroy() {
         Log.i("walkieTalkie", "WalkieTalkie service destroyed");
-        //disconnect speechRecognizerCallback
-        speechRecognizer.removeMultiCallback(speechRecognizerCallback);
-        speechRecognizer.removeCallback(speechRecognizerSingleCallback);
-        // Stop recognizer
-        speechRecognizer.stop();
+        stopVoiceRecorder();
+        if (mVoiceRecorder != null) {
+            mVoiceRecorder.destroy();
+            mVoiceRecorder = null;
+        }
+        if (speechRecognizer != null) {
+            //disconnect speechRecognizerCallback
+            speechRecognizer.removeMultiCallback(speechRecognizerCallback);
+            speechRecognizer.removeCallback(speechRecognizerSingleCallback);
+            // Stop recognizer
+            speechRecognizer.stop();
+        }
         super.onDestroy();
     }
 
+    private boolean isInvalidRecognition(String text) {
+        return text == null || text.trim().isEmpty() || isMetaText(text) || SpeechTextFilter.isHallucination(text, lastUtteranceMillis);
+    }
+
     private void compareResults(NeuralNetworkApiResult firstResult, NeuralNetworkApiResult secondResult) {
-        if(isMetaText(firstResult.getText()) && !isMetaText(secondResult.getText())){
+        boolean firstInvalid = isInvalidRecognition(firstResult.getText());
+        boolean secondInvalid = isInvalidRecognition(secondResult.getText());
+        if (firstInvalid && secondInvalid) {
+            Log.i("walkieTalkie", "skipped both transcriptions (meta/hallucination)");
+            startVoiceRecorder();
+            notifyMicActivated();
+            return;
+        }
+        if (firstInvalid) {
             translate(secondResult.getText(), secondLanguage, firstLanguage, TRANSLATOR_BEAM_SIZE, false, secondResultTranslateListener);
             return;
         }
-        if(isMetaText(secondResult.getText()) && !isMetaText(firstResult.getText())){
+        if (secondInvalid) {
             translate(firstResult.getText(), firstLanguage, secondLanguage, TRANSLATOR_BEAM_SIZE, false, firstResultTranslateListener);
             return;
         }
@@ -487,10 +585,10 @@ public class WalkieTalkieService extends VoiceTranslationService {
     }
 
     private void translate(final String textToTranslate, final CustomLocale languageInput, final CustomLocale languageOutput, int beamSize, boolean saveResults, final Translator.TranslateListener responseListener){
-        if(!isMetaText(textToTranslate)) {
+        if(!isInvalidRecognition(textToTranslate)) {
             translator.translate(textToTranslate, languageInput, languageOutput, beamSize, saveResults, Global.RTranslatorMode.WALKIE_TALKIE_MODE, responseListener);
         }else{
-            Log.i("walkieTalkie", "skipped translation of: "+textToTranslate+" because it is meta text");
+            Log.i("walkieTalkie", "skipped translation of: "+textToTranslate+" because it is meta/hallucinated text");
             //we restart the mic here
             startVoiceRecorder();
             notifyMicActivated();
@@ -617,6 +715,12 @@ public class WalkieTalkieService extends VoiceTranslationService {
         public void stopRecognizingAutoLanguage() {
             Bundle bundle = new Bundle();
             bundle.putInt("command", STOP_RECOGNIZING_AUTO_LANGUAGE);
+            super.sendToService(bundle);
+        }
+
+        public void updateAudioRouting() {
+            Bundle bundle = new Bundle();
+            bundle.putInt("command", UPDATE_AUDIO_ROUTING);
             super.sendToService(bundle);
         }
     }

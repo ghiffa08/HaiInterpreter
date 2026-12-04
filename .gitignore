@@ -7,3 +7,23 @@
 .externalNativeBuild
 app/.cxx
 app/release
+
+# Built APKs (distributed via GitHub Releases)
+*.apk
+
+# Landing page build/dependencies
+landing/node_modules/
+landing/dist/
+
+# Local scratch & personal files in workspace root
+/Laporan_*
+/Surat_*
+/WhatsApp*
+/makan/
+/*.jpeg
+/*.jpg
+/*.png
+/*.pdf
+/agent.md
+/context.md
+/task.md

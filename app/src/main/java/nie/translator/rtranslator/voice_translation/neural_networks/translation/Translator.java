@@ -57,6 +57,7 @@ import nie.translator.rtranslator.bluetooth.Message;
 import nie.translator.rtranslator.bluetooth.Peer;
 import nie.translator.rtranslator.databases.tatoeba.LinksData;
 import nie.translator.rtranslator.tools.CustomLocale;
+import nie.translator.rtranslator.tools.DeepMindClient;
 import nie.translator.rtranslator.tools.ErrorCodes;
 import nie.translator.rtranslator.tools.FileTools;
 import nie.translator.rtranslator.tools.TextTools;
@@ -109,58 +110,123 @@ public class Translator extends NeuralNetworkApi {
     private boolean translatingMessages = false;
     private boolean translating = false;
     private LanguageResourcesManager languageResourcesManager;
+    private final Object localInitLock = new Object();
+    private volatile boolean localInitialized = false;
+    private boolean pendingUseMozillaForVoice;
+    private boolean pendingUseTatoeba;
+    private boolean pendingUseTranslationDicts;
+    private static final int MAX_LOCAL_CACHE_ITEMS = 64;
+    private final Map<String, String> localTranslationCache = new java.util.LinkedHashMap<String, String>(64, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+            return size() > MAX_LOCAL_CACHE_ITEMS;
+        }
+    };
 
 
     public Translator(@NonNull Global global, int mode, boolean useMozillaForVoiceTranslation, boolean useTatoeba, boolean useTranslationDicts, GeneralListener initListener) {
+        this(global, mode, useMozillaForVoiceTranslation, useTatoeba, useTranslationDicts, false, initListener);
+    }
+
+    public Translator(@NonNull Global global, int mode, boolean useMozillaForVoiceTranslation, boolean useTatoeba, boolean useTranslationDicts, boolean lazyLoad, GeneralListener initListener) {
         this.global = global;
         mainHandler = new android.os.Handler(Looper.getMainLooper());
         initializeNllbLanguagesCodes(global);
         initializeHyLanguagesInfo(global);
 
-        setTranslationStatus(mode, useMozillaForVoiceTranslation, useTatoeba, useTranslationDicts, initListener);
+        if (lazyLoad) {
+            this.mode = mode;
+            this.pendingUseMozillaForVoice = useMozillaForVoiceTranslation;
+            this.pendingUseTatoeba = useTatoeba;
+            this.pendingUseTranslationDicts = useTranslationDicts;
+            this.localInitialized = false;
+            mainHandler.post(initListener::onSuccess);
+        } else {
+            setTranslationStatus(mode, useMozillaForVoiceTranslation, useTatoeba, useTranslationDicts, initListener);
+        }
+    }
+
+    public boolean isLocalInitialized() {
+        return localInitialized;
+    }
+
+    public void ensureLocalInitialized() throws Exception {
+        if (localInitialized) return;
+        synchronized (localInitLock) {
+            if (localInitialized) return;
+            long t0 = System.currentTimeMillis();
+            if (mode != MOZILLA && decoderSession == null) {
+                onnxTranslationModelInitialization();
+            }
+            CustomLocale firstTextLanguage = global.getFirstTextLanguage(true);
+            CustomLocale secondTextLanguage = global.getSecondTextLanguage(true);
+            CustomLocale firstLanguage = global.getFirstLanguage(true);
+            CustomLocale secondLanguage = global.getSecondLanguage(true);
+            CustomLocale language = global.getLanguage(true);
+
+            if (languageResourcesManager == null) {
+                languageResourcesManager = new LanguageResourcesManager(global, mode == MOZILLA, pendingUseMozillaForVoice, pendingUseTatoeba, pendingUseTranslationDicts,
+                        firstTextLanguage, secondTextLanguage, firstLanguage, secondLanguage);
+            } else {
+                languageResourcesManager.setStatus(mode == MOZILLA, pendingUseMozillaForVoice, pendingUseTatoeba, pendingUseTranslationDicts,
+                        firstTextLanguage, secondTextLanguage, firstLanguage, secondLanguage, language);
+            }
+            if (languageDetector == null) {
+                languageDetector = new LanguageDetector();
+                languageDetector.initialize(global, languageResourcesManager);
+            }
+            localInitialized = true;
+            Log.i("performance", "Local translator lazy-loaded in " + (System.currentTimeMillis() - t0) + "ms");
+        }
     }
 
     public void setTranslationStatus(int modelMode, boolean useMozillaForVoiceTranslation, boolean useTatoeba, boolean useTranslationDicts, GeneralListener listener){
         final Thread t = new Thread("textTranslation") {
             public void run() {
                 try {
-                    int oldMode = Translator.this.mode;
-                    Translator.this.mode = modelMode;
-                    if(oldMode != modelMode) {
-                        /** CLEANUP **/
-                        if (oldMode != -1) {
-                            // translation onnx model cleanup
-                            onnxTranslationModelCleanup(oldMode);
+                    synchronized (localInitLock) {
+                        int oldMode = Translator.this.mode;
+                        Translator.this.mode = modelMode;
+                        Translator.this.pendingUseMozillaForVoice = useMozillaForVoiceTranslation;
+                        Translator.this.pendingUseTatoeba = useTatoeba;
+                        Translator.this.pendingUseTranslationDicts = useTranslationDicts;
+                        if(oldMode != modelMode || !localInitialized) {
+                            /** CLEANUP **/
+                            if (oldMode != -1 && localInitialized) {
+                                // translation onnx model cleanup
+                                onnxTranslationModelCleanup(oldMode);
+                            }
+
+                            /** INITIALIZATION **/
+                            // translation onnx model initialization
+                            if (modelMode != MOZILLA) {
+                                onnxTranslationModelInitialization();
+                            }
                         }
 
-                        /** INITIALIZATION **/
-                        // translation onnx model initialization
-                        if (mode != MOZILLA) {
-                            onnxTranslationModelInitialization();
+                        // translation resources update (or initialization) (N.B. mozilla models are translation resources)
+                        if(languageResourcesManager != null) global.updateLanguages();  //if it is not the first start we update the languages before updating the resources
+
+                        CustomLocale firstTextLanguage = global.getFirstTextLanguage(true);
+                        CustomLocale secondTextLanguage = global.getSecondTextLanguage(true);
+                        CustomLocale firstLanguage = global.getFirstLanguage(true);
+                        CustomLocale secondLanguage = global.getSecondLanguage(true);
+                        CustomLocale language = global.getLanguage(true);
+
+                        if(languageResourcesManager == null) {
+                            languageResourcesManager = new LanguageResourcesManager(global, modelMode == MOZILLA, useMozillaForVoiceTranslation, useTatoeba, useTranslationDicts,
+                                    firstTextLanguage, secondTextLanguage, firstLanguage, secondLanguage);
+                        }else{
+                            languageResourcesManager.setStatus(modelMode == MOZILLA, useMozillaForVoiceTranslation, useTatoeba, useTranslationDicts,
+                                    firstTextLanguage, secondTextLanguage, firstLanguage, secondLanguage, language);
                         }
-                    }
 
-                    // translation resources update (or initialization) (N.B. mozilla models are translation resources)
-                    if(languageResourcesManager != null) global.updateLanguages();  //if it is not the first start we update the languages before updating the resources
-
-                    CustomLocale firstTextLanguage = global.getFirstTextLanguage(true);
-                    CustomLocale secondTextLanguage = global.getSecondTextLanguage(true);
-                    CustomLocale firstLanguage = global.getFirstLanguage(true);
-                    CustomLocale secondLanguage = global.getSecondLanguage(true);
-                    CustomLocale language = global.getLanguage(true);
-
-                    if(languageResourcesManager == null) {
-                        languageResourcesManager = new LanguageResourcesManager(global, mode == MOZILLA, useMozillaForVoiceTranslation, useTatoeba, useTranslationDicts,
-                                firstTextLanguage, secondTextLanguage, firstLanguage, secondLanguage);
-                    }else{
-                        languageResourcesManager.setStatus(mode == MOZILLA, useMozillaForVoiceTranslation, useTatoeba, useTranslationDicts,
-                                firstTextLanguage, secondTextLanguage, firstLanguage, secondLanguage, language);
-                    }
-
-                    //eventual initialization of language detector (it must happen after the language resources initialization)
-                    if(languageDetector == null) {
-                        languageDetector = new LanguageDetector();
-                        languageDetector.initialize(global, languageResourcesManager);
+                        //eventual initialization of language detector (it must happen after the language resources initialization)
+                        if(languageDetector == null) {
+                            languageDetector = new LanguageDetector();
+                            languageDetector.initialize(global, languageResourcesManager);
+                        }
+                        localInitialized = true;
                     }
                     mainHandler.post(() -> listener.onSuccess());
                 } catch (Exception e) {
@@ -261,17 +327,20 @@ public class Translator extends NeuralNetworkApi {
 
         final OrtSession.SessionOptions.OptLevel optDefaultLevel = OrtSession.SessionOptions.OptLevel.EXTENDED_OPT;
         boolean arena = true;
+        int numThreads = Math.max(2, Math.min(4, Runtime.getRuntime().availableProcessors()));
 
         OrtSession.SessionOptions decoderOptions = new OrtSession.SessionOptions();
         decoderOptions.setMemoryPatternOptimization(arena);
         decoderOptions.setCPUArenaAllocator(arena);
         decoderOptions.setOptimizationLevel(optDefaultLevel);
+        decoderOptions.setIntraOpNumThreads(numThreads);
         decoderSession = onnxEnv.createSession(decoderPath, decoderOptions);
 
         OrtSession.SessionOptions encoderOptions = new OrtSession.SessionOptions();
         encoderOptions.setMemoryPatternOptimization(arena);
         encoderOptions.setCPUArenaAllocator(arena);
         encoderOptions.setOptimizationLevel(optDefaultLevel);
+        encoderOptions.setIntraOpNumThreads(numThreads);
         if(mode != HY_MT) encoderSession = onnxEnv.createSession(encoderPath, encoderOptions);
 
         OrtSession.SessionOptions cacheInitOptions = new OrtSession.SessionOptions();
@@ -284,6 +353,7 @@ public class Translator extends NeuralNetworkApi {
         embedAndLmHeadOptions.setMemoryPatternOptimization(arena);
         embedAndLmHeadOptions.setCPUArenaAllocator(arena);
         embedAndLmHeadOptions.setOptimizationLevel(optDefaultLevel);
+        embedAndLmHeadOptions.setIntraOpNumThreads(numThreads);
         if (mode == MADLAD_CACHE) {
             embedSession = onnxEnv.createSession(embedAndLmHeadPath, embedAndLmHeadOptions);
         } else if(mode != HY_MT){
@@ -310,7 +380,19 @@ public class Translator extends NeuralNetworkApi {
     public void translate(final String textToTranslate, final CustomLocale languageInput, final CustomLocale languageOutput, int beamSize, boolean saveResults, Global.RTranslatorMode rtranslatorMode, final TranslateListener responseListener) {
         final Thread t = new Thread("textTranslation") {
             public void run() {
-                performTextTranslation(textToTranslate, languageInput, languageOutput, beamSize, saveResults, rtranslatorMode, responseListener);
+                performTextTranslation(textToTranslate, languageInput, languageOutput, beamSize, saveResults, rtranslatorMode, false, responseListener);
+            }
+        };
+        t.start();
+    }
+
+    /**
+     * Translates text strictly using the on-device local model (bypassing cloud API calls).
+     */
+    public void translateLocal(final String textToTranslate, final CustomLocale languageInput, final CustomLocale languageOutput, int beamSize, boolean saveResults, Global.RTranslatorMode rtranslatorMode, final TranslateListener responseListener) {
+        final Thread t = new Thread("textTranslationLocal") {
+            public void run() {
+                performTextTranslation(textToTranslate, languageInput, languageOutput, beamSize, saveResults, rtranslatorMode, true, responseListener);
             }
         };
         t.start();
@@ -444,6 +526,17 @@ public class Translator extends NeuralNetworkApi {
     }
 
     public void detectLanguage(final NeuralNetworkApiResult result, boolean forceResult, CustomLocale[] languages, final DetectLanguageListener responseListener) {
+        if (this.languageDetector == null) {
+            new Thread(() -> {
+                try {
+                    ensureLocalInitialized();
+                    detectLanguage(result, forceResult, languages, responseListener);
+                } catch (Exception e) {
+                    mainHandler.post(() -> responseListener.onFailure(new int[]{ErrorCodes.ERROR_LOADING_MODEL}, 0));
+                }
+            }).start();
+            return;
+        }
         float confidenceThreshold = 0.5F;
         if(forceResult){
             confidenceThreshold = 0.01F;
@@ -464,6 +557,17 @@ public class Translator extends NeuralNetworkApi {
     }
 
     public void detectLanguage(final NeuralNetworkApiResult firstResult, final NeuralNetworkApiResult secondResult, boolean forceResult, CustomLocale[] languages, final DetectMultiLanguageListener responseListener) {
+        if (this.languageDetector == null) {
+            new Thread(() -> {
+                try {
+                    ensureLocalInitialized();
+                    detectLanguage(firstResult, secondResult, forceResult, languages, responseListener);
+                } catch (Exception e) {
+                    mainHandler.post(() -> responseListener.onFailure(new int[]{ErrorCodes.BOTH_RESULTS_FAIL}, 0));
+                }
+            }).start();
+            return;
+        }
         float confidenceThreshold = 0.5F;
         if(forceResult){
             confidenceThreshold = 0.01F;
@@ -521,6 +625,10 @@ public class Translator extends NeuralNetworkApi {
     }
 
     public void loadLanguageResources(@NonNull CustomLocale srcLang, @NonNull CustomLocale tgtLang, Global.RTranslatorMode rtranslatorMode, @Nullable GeneralListener listener){
+        if (!localInitialized || languageResourcesManager == null) {
+            if (listener != null) mainHandler.post(listener::onSuccess);
+            return;
+        }
         new Thread(() -> {
             synchronized (langResourcesLock) {
                 try {
@@ -539,6 +647,10 @@ public class Translator extends NeuralNetworkApi {
     }
 
     public void loadSrcLangResourcesForPeer(CustomLocale lang, Peer peer, @Nullable GeneralListener listener){
+        if (!localInitialized || languageResourcesManager == null) {
+            if (listener != null) mainHandler.post(listener::onSuccess);
+            return;
+        }
         new Thread(() -> {
             synchronized (langResourcesLock) {
                 try {
@@ -557,6 +669,10 @@ public class Translator extends NeuralNetworkApi {
     }
 
     public void loadTgtLangResourcesForConversation(CustomLocale lang, @Nullable GeneralListener listener){
+        if (!localInitialized || languageResourcesManager == null) {
+            if (listener != null) mainHandler.post(listener::onSuccess);
+            return;
+        }
         new Thread(() -> {
             synchronized (langResourcesLock) {
                 try {
@@ -575,10 +691,16 @@ public class Translator extends NeuralNetworkApi {
     }
 
     public void updatePeer(Peer oldPeer, Peer newPeer){
-        languageResourcesManager.updatePeer(oldPeer, newPeer);
+        if (languageResourcesManager != null) {
+            languageResourcesManager.updatePeer(oldPeer, newPeer);
+        }
     }
 
     public void unloadSrcLangResourcesForPeer(Peer peer, @Nullable GeneralListener listener){
+        if (!localInitialized || languageResourcesManager == null) {
+            if (listener != null) mainHandler.post(listener::onSuccess);
+            return;
+        }
         new Thread(() -> {
             synchronized (langResourcesLock) {
                 try {
@@ -599,6 +721,10 @@ public class Translator extends NeuralNetworkApi {
     }
 
     public void unloadAllLangResourcesForConversation(@Nullable GeneralListener listener){
+        if (!localInitialized || languageResourcesManager == null) {
+            if (listener != null) mainHandler.post(listener::onSuccess);
+            return;
+        }
         new Thread(() -> {
             synchronized (langResourcesLock) {
                 try {
@@ -647,6 +773,10 @@ public class Translator extends NeuralNetworkApi {
     }
 
     private void performTextTranslation(final String textToTranslate, final CustomLocale inputLanguage, final CustomLocale outputLanguage, int beamSize, boolean saveResults, Global.RTranslatorMode rtranslatorMode, @Nullable final TranslateListener responseListener) {
+        performTextTranslation(textToTranslate, inputLanguage, outputLanguage, beamSize, saveResults, rtranslatorMode, false, responseListener);
+    }
+
+    private void performTextTranslation(final String textToTranslate, final CustomLocale inputLanguage, final CustomLocale outputLanguage, int beamSize, boolean saveResults, Global.RTranslatorMode rtranslatorMode, boolean forceLocal, @Nullable final TranslateListener responseListener) {
         try {
             long initTime = System.currentTimeMillis();
             String finalResult = null;
@@ -658,6 +788,52 @@ public class Translator extends NeuralNetworkApi {
             boolean isDictionaryResult = false;  //will be true and remain true only if all the splits of the text are translated by a dictionary
             String[] synonyms = null;
 
+            // 1. Primary Cloud Engine: Google DeepMind (Gemini) when online & configured (skipped if forceLocal)
+            if (!forceLocal && DeepMindClient.shouldTryCloud(global)) {
+                String cloudResult = DeepMindClient.translateText(global, textToTranslate, inputLanguage, outputLanguage);
+                if (cloudResult != null) {
+                    if (saveResults) {
+                        lastOutputText = new GuiMessage(new Message(global, cloudResult), inputLanguage, outputLanguage, currentResultID, false, true);
+                    }
+                    final long currentResultIDCopy = currentResultID;
+                    final String cloudResultConst = cloudResult;
+                    if (responseListener != null) {
+                        mainHandler.post(() -> responseListener.onTranslatedText(textToTranslate, cloudResultConst, null, currentResultIDCopy, true, TranslateListener.ResultType.NORMAL, inputLanguage, outputLanguage));
+                    } else {
+                        mainHandler.post(() -> notifyResult(textToTranslate, cloudResultConst, null, currentResultIDCopy, true, TranslateListener.ResultType.NORMAL, inputLanguage, outputLanguage));
+                    }
+                    currentResultID++;
+                    return;
+                }
+            }
+
+            // 2. Local LRU cache hit (0ms for repeated short phrases in live interpreter)
+            final String cacheKey = (inputLanguage != null ? inputLanguage.getCode() : "")
+                    + "|" + (outputLanguage != null ? outputLanguage.getCode() : "")
+                    + "|" + (textToTranslate != null ? textToTranslate.trim() : "");
+            if (textToTranslate != null && textToTranslate.length() <= 200) {
+                final String cachedLocal;
+                synchronized (localTranslationCache) {
+                    cachedLocal = localTranslationCache.get(cacheKey);
+                }
+                if (cachedLocal != null) {
+                    if (saveResults) {
+                        lastOutputText = new GuiMessage(new Message(global, cachedLocal), inputLanguage, outputLanguage, currentResultID, false, true);
+                    }
+                    final long currentResultIDCopy = currentResultID;
+                    if (responseListener != null) {
+                        mainHandler.post(() -> responseListener.onTranslatedText(textToTranslate, cachedLocal, null, currentResultIDCopy, true, TranslateListener.ResultType.NORMAL, inputLanguage, outputLanguage));
+                    } else {
+                        mainHandler.post(() -> notifyResult(textToTranslate, cachedLocal, null, currentResultIDCopy, true, TranslateListener.ResultType.NORMAL, inputLanguage, outputLanguage));
+                    }
+                    currentResultID++;
+                    return;
+                }
+            }
+
+            // 3. Emergency Offline Fallback / Local-First: Lazy-load local ONNX/Bergamot models only if needed
+            ensureLocalInitialized();
+
             int performMode = mode;
             if(global.isUseMozillaForVoiceTranslation() && (rtranslatorMode == Global.RTranslatorMode.CONVERSATION_MODE || rtranslatorMode == Global.RTranslatorMode.WALKIE_TALKIE_MODE)){
                 performMode = MOZILLA;
@@ -665,13 +841,16 @@ public class Translator extends NeuralNetworkApi {
 
             //check if the input and output languages are compatible with the translation model
             ArrayList<CustomLocale> supportedLanguages = global.getTranslatorLanguages(rtranslatorMode, true);
-            if(!supportedLanguages.contains(inputLanguage) || !supportedLanguages.contains(outputLanguage)){
+            boolean inputSupported = supportedLanguages.contains(inputLanguage) || CustomLocale.containsLanguage(supportedLanguages, inputLanguage);
+            boolean outputSupported = supportedLanguages.contains(outputLanguage) || CustomLocale.containsLanguage(supportedLanguages, outputLanguage);
+            if(!inputSupported || !outputSupported){
                 Log.w("translation_error", "Languages "+inputLanguage.getDisplayLanguage()+", "+outputLanguage.getDisplayLanguage()+" not supported");
                 //if we are using mozilla for a voice mode we can try to fall back to the bigger multilingual model (because it is also loaded in memory)
                 boolean fallback = false;
                 if(mode != performMode && performMode == MOZILLA){
                     ArrayList<CustomLocale> supportedLanguagesFallback = global.getTranslatorLanguages(rtranslatorMode, true);
-                    if(supportedLanguagesFallback.contains(inputLanguage) && supportedLanguagesFallback.contains(outputLanguage)){
+                    if((supportedLanguagesFallback.contains(inputLanguage) || CustomLocale.containsLanguage(supportedLanguagesFallback, inputLanguage))
+                            && (supportedLanguagesFallback.contains(outputLanguage) || CustomLocale.containsLanguage(supportedLanguagesFallback, outputLanguage))){
                         fallback = true;
                         performMode = mode;   //we fall back to the bigger multilingual model (only for this translation)
                         Log.i("translation_error", "fallback to the bigger model");
@@ -804,6 +983,11 @@ public class Translator extends NeuralNetworkApi {
             }
             final long currentResultIDCopy = currentResultID;  //we do a copy because otherwise the currentResultID is incremented before notifying the message (due to the notification being executed in the mainThread)
             String finalResultConst = finalResult;
+            if (finalResultConst != null && !finalResultConst.isEmpty() && textToTranslate != null && textToTranslate.length() <= 200) {
+                synchronized (localTranslationCache) {
+                    localTranslationCache.put(cacheKey, finalResultConst);
+                }
+            }
             TranslateListener.ResultType resultType;
             if(isDictionaryResult){
                 resultType = TranslateListener.ResultType.DICTIONARY;
@@ -1772,6 +1956,11 @@ public class Translator extends NeuralNetworkApi {
     }
 
     private String getNllbLanguageCode(String languageCode){
+        if ("zh-TW".equalsIgnoreCase(languageCode) || "zh-HK".equalsIgnoreCase(languageCode)) {
+            return "zho_Hant";
+        } else if ("zh-CN".equalsIgnoreCase(languageCode)) {
+            return "zho_Hans";
+        }
         String nllbCode = nllbLanguagesCodes.get(languageCode);
         if (nllbCode == null) {
             Log.e("error", "Error Converting Language code " + languageCode + " to NLLB code");
@@ -1782,6 +1971,13 @@ public class Translator extends NeuralNetworkApi {
     }
 
     private HyLanguageInfo getHyLanguageInfo(String languageCode){
+        if ("zh-TW".equalsIgnoreCase(languageCode) || "zh-HK".equalsIgnoreCase(languageCode)) {
+            HyLanguageInfo hant = hyLanguagesInfo.get("zh-HANT");
+            if (hant != null) return hant;
+        } else if ("zh-CN".equalsIgnoreCase(languageCode)) {
+            HyLanguageInfo hans = hyLanguagesInfo.get("zh");
+            if (hans != null) return hans;
+        }
         HyLanguageInfo hyLanguageInfo = hyLanguagesInfo.get(languageCode);
         if (hyLanguageInfo == null) {
             Log.e("error", "Error Converting Language code " + languageCode + " to HY language info");
