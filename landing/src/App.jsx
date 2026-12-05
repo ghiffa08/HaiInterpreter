@@ -62,24 +62,24 @@ export default function App() {
 
       {/* Minimal Sticky Header */}
       <header className="sticky top-0 z-40 border-b border-[#E8E0D6] bg-[#F7F3EE]/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-3.5">
-          <a href="#top" className="flex items-center gap-2.5 font-extrabold tracking-tight">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3 sm:px-5 sm:py-3.5">
+          <a href="#top" className="flex min-w-0 items-center gap-2 font-extrabold tracking-tight sm:gap-2.5">
             <span
               aria-hidden="true"
-              className="grid h-9 w-9 place-items-center rounded-xl bg-[#FF5A1F] text-xs font-extrabold text-white shadow-sm"
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-[#FF5A1F] text-[11px] font-extrabold text-white shadow-sm sm:h-9 sm:w-9 sm:text-xs"
             >
               口译
             </span>
-            <span className="text-base">HaiInterpreter</span>
+            <span className="truncate text-sm sm:text-base">HaiInterpreter</span>
             <span className="hidden text-sm font-semibold text-[#78716C] sm:inline">
               · Hai 口译
             </span>
-            <span className="rounded-full border border-[#FFE2CE] bg-[#FFF0E6] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#E04812]">
+            <span className="hidden rounded-full border border-[#FFE2CE] bg-[#FFF0E6] px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-[#E04812] sm:inline-flex">
               Beta
             </span>
           </a>
 
-          <nav aria-label="Navigasi utama" className="flex items-center gap-6">
+          <nav aria-label="Navigasi utama" className="flex shrink-0 items-center gap-6">
             <a
               href="#fitur"
               className="hidden text-sm font-semibold text-[#57534E] transition-colors hover:text-[#FF5A1F] md:inline"
@@ -102,10 +102,10 @@ export default function App() {
               href="https://github.com/ghiffa08/HaiInterpreter/releases/latest/download/HaiInterpreter.apk"
               target="_blank"
               rel="noreferrer"
-              className="inline-flex items-center gap-2 rounded-full bg-[#FF5A1F] px-4 py-2 text-sm font-bold text-white shadow-[0_8px_20px_-6px_rgba(255,90,31,0.45)] transition-colors hover:bg-[#E04812]"
+              className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-[#FF5A1F] px-3.5 py-2 text-xs font-bold text-white shadow-[0_8px_20px_-6px_rgba(255,90,31,0.45)] transition-colors hover:bg-[#E04812] sm:gap-2 sm:px-4 sm:text-sm"
             >
-              <Download className="h-4 w-4" aria-hidden="true" />
-              Download APK
+              <Download className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden="true" />
+              <span>Download APK</span>
             </a>
           </nav>
         </div>
