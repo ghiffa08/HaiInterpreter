@@ -2,14 +2,15 @@ package nie.translator.rtranslator.voice_translation._text_translation;
 
 import static android.content.Context.CLIPBOARD_SERVICE;
 
+import android.Manifest;
 import android.animation.Animator;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.graphics.Rect;
 import android.os.Bundle;
-import android.speech.RecognizerIntent;
 import android.speech.tts.TextToSpeech;
 import android.speech.tts.UtteranceProgressListener;
 import android.text.Editable;
@@ -36,6 +37,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.widget.AppCompatImageButton;
 import androidx.constraintlayout.widget.ConstraintLayout;
+import androidx.core.content.ContextCompat;
 import androidx.core.view.AccessibilityDelegateCompat;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
@@ -45,6 +47,7 @@ import com.google.android.material.button.MaterialButton;
 import com.google.android.material.floatingactionbutton.FloatingActionButton;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Locale;
 
 import nie.translator.rtranslator.Global;
@@ -53,11 +56,15 @@ import nie.translator.rtranslator.bluetooth.Message;
 import nie.translator.rtranslator.settings.SettingsActivity;
 import nie.translator.rtranslator.tools.CustomLocale;
 import nie.translator.rtranslator.tools.DeepMindClient;
+import nie.translator.rtranslator.tools.SpeechTextFilter;
 import nie.translator.rtranslator.tools.TTS;
 import nie.translator.rtranslator.tools.Tools;
 import nie.translator.rtranslator.tools.gui.GuiTools;
 import nie.translator.rtranslator.tools.gui.animations.CustomAnimator;
 import nie.translator.rtranslator.tools.gui.messages.GuiMessage;
+import nie.translator.rtranslator.voice_translation.neural_networks.voice.Recognizer;
+import nie.translator.rtranslator.voice_translation.neural_networks.voice.RecognizerListener;
+import nie.translator.rtranslator.voice_translation.neural_networks.voice.Recorder;
 import nie.translator.rtranslator.voice_translation.FullScreenTextActivity;
 import nie.translator.rtranslator.voice_translation.VoiceTranslationActivity;
 import nie.translator.rtranslator.voice_translation.neural_networks.translation.Translator;
@@ -108,27 +115,20 @@ public class TranslationFragment extends Fragment {
     @Nullable
     private AppCompatImageButton micInputButton;
     @Nullable
-    private String pendingVoiceTranslateText = null;
-    private final ActivityResultLauncher<Intent> voiceInputLauncher = registerForActivityResult(
-            new ActivityResultContracts.StartActivityForResult(),
-            result -> {
-                if (result.getResultCode() == android.app.Activity.RESULT_OK && result.getData() != null) {
-                    ArrayList<String> matches = result.getData().getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-                    if (matches != null && !matches.isEmpty()) {
-                        String spoken = matches.get(0);
-                        if (spoken != null && !spoken.trim().isEmpty()) {
-                            String trimmed = spoken.trim();
-                            // If the fragment is currently started (visible), trigger immediately.
-                            // Otherwise store for onStart() to pick up.
-                            if (inputText != null && isResumed()) {
-                                inputText.setText(trimmed);
-                                inputText.setSelection(trimmed.length());
-                                triggerTranslationForText(trimmed);
-                            } else {
-                                pendingVoiceTranslateText = trimmed;
-                            }
-                        }
-                    }
+    private Recorder inAppRecorder;
+    private volatile boolean isListeningMic = false;
+    private volatile long lastVoiceAudioMillis = 0L;
+    @Nullable
+    private RecognizerListener whisperMicListener;
+    @Nullable
+    private CharSequence originalInputHint = null;
+    private final ActivityResultLauncher<String> micPermissionLauncher = registerForActivityResult(
+            new ActivityResultContracts.RequestPermission(),
+            granted -> {
+                if (granted) {
+                    startInAppVoiceInput();
+                } else if (activity != null) {
+                    Toast.makeText(activity, "Izin mikrofon dibutuhkan untuk input suara", Toast.LENGTH_SHORT).show();
                 }
             }
     );
@@ -230,18 +230,15 @@ public class TranslationFragment extends Fragment {
         if (micInputButton != null) {
             micInputButton.setOnClickListener(v -> {
                 if (activity == null || global == null) return;
-                CustomLocale srcLang = global.getFirstTextLanguage(true);
-                Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-                intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-                if (srcLang != null) {
-                    intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, srcLang.toLanguageTag());
-                    intent.putExtra(RecognizerIntent.EXTRA_PROMPT, srcLang.getDisplayNameWithoutTTS());
+                if (isListeningMic) {
+                    stopInAppVoiceInput(true);
+                    return;
                 }
-                try {
-                    voiceInputLauncher.launch(intent);
-                } catch (Exception e) {
-                    Toast.makeText(activity, "Speech input tidak tersedia di perangkat ini", Toast.LENGTH_SHORT).show();
+                if (!Tools.hasPermissions(activity, Global.REQUIRED_PERMISSIONS_VOICE)) {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO);
+                    return;
                 }
+                startInAppVoiceInput();
             });
         }
         //we set the initial tag for the tts buttons
@@ -427,6 +424,182 @@ public class TranslationFragment extends Fragment {
         global.getTranslator().translate(text, firstLanguage, secondLanguage, global.getBeamSize(), true, Global.RTranslatorMode.TEXT_TRANSLATION_MODE);
     }
 
+    private void startInAppVoiceInput() {
+        if (activity == null || global == null || isListeningMic) return;
+        if (tts != null) {
+            tts.stop();
+        }
+        if (inputText != null && originalInputHint == null) {
+            originalInputHint = inputText.getHint();
+        }
+        isListeningMic = true;
+        updateMicButtonUi(true);
+
+        inAppRecorder = new Recorder(global, false, new Recorder.SimpleCallback() {
+            @Override
+            public void onVoice(@NonNull float[] data, int size) {
+                final int sampleRate = inAppRecorder != null && inAppRecorder.getSampleRate() > 0
+                        ? inAppRecorder.getSampleRate()
+                        : Recorder.SAMPLE_RATE_CANDIDATES[0];
+                final int audioLen = Math.min(size, data.length);
+                final float[] audioCopy = Arrays.copyOf(data, audioLen);
+                if (activity != null) {
+                    activity.runOnUiThread(() -> {
+                        stopInAppVoiceInput(false);
+                        processRecordedVoice(audioCopy, audioLen, sampleRate);
+                    });
+                }
+            }
+
+            @Override
+            public void onVoiceEnd() {
+                if (activity != null && isListeningMic) {
+                    activity.runOnUiThread(() -> stopInAppVoiceInput(false));
+                }
+            }
+        }, null, global.getVad());
+        inAppRecorder.setSpeechTimeoutMillis(950);
+        inAppRecorder.setMaxUtteranceMillis(10000);
+        inAppRecorder.start();
+    }
+
+    private void stopInAppVoiceInput(boolean endUtterance) {
+        isListeningMic = false;
+        updateMicButtonUi(false);
+        if (inAppRecorder != null) {
+            if (endUtterance && inAppRecorder.isRecording()) {
+                inAppRecorder.end();
+            } else {
+                inAppRecorder.stop();
+                inAppRecorder.destroy();
+                inAppRecorder = null;
+            }
+        }
+    }
+
+    private void processRecordedVoice(@NonNull float[] audioCopy, int audioLen, int sampleRate) {
+        if (activity == null || global == null) return;
+        if (inAppRecorder != null) {
+            inAppRecorder.destroy();
+            inAppRecorder = null;
+        }
+        if (SpeechTextFilter.isTooShort(audioLen, sampleRate)) {
+            Toast.makeText(activity, "Suara terlalu pendek, coba ulangi", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        lastVoiceAudioMillis = audioLen * 1000L / sampleRate;
+        final CustomLocale srcLang = global.getFirstTextLanguage(true);
+        final CustomLocale tgtLang = global.getSecondTextLanguage(true);
+        if (srcLang == null || tgtLang == null) return;
+
+        if (inputText != null) {
+            inputText.setHint("Memproses suara...");
+        }
+
+        if (DeepMindClient.shouldTryCloud(activity)) {
+            DeepMindClient.getVoiceExecutor().execute(() -> {
+                DeepMindClient.VoiceTranslationResult res = DeepMindClient.transcribeAndTranslateAudio(
+                        activity, audioCopy, audioLen, sampleRate, srcLang, tgtLang, null, null
+                );
+                if (activity == null) return;
+                activity.runOnUiThread(() -> {
+                    restoreInputHint();
+                    if (!isAdded()) return;
+                    if (res != null && !res.isEmpty && res.transcript != null && !res.transcript.trim().isEmpty()
+                            && !SpeechTextFilter.isHallucination(res.transcript, lastVoiceAudioMillis)) {
+                        String spoken = res.transcript.trim();
+                        if (inputText != null) {
+                            inputText.setText(spoken);
+                            inputText.setSelection(spoken.length());
+                        }
+                        if (res.translation != null && !res.translation.trim().isEmpty()) {
+                            String translated = res.translation.trim();
+                            if (outputText != null) {
+                                outputText.setText(translated);
+                            }
+                            if (global.getTranslator() != null) {
+                                global.getTranslator().setLastInputText(new GuiMessage(new Message(global, spoken), srcLang, tgtLang, false, true));
+                            }
+                            activateTranslationButton();
+                        } else {
+                            triggerTranslationForText(spoken);
+                        }
+                    } else if (res == null) {
+                        runLocalWhisperFallback(audioCopy, srcLang);
+                    }
+                });
+            });
+            return;
+        }
+
+        runLocalWhisperFallback(audioCopy, srcLang);
+    }
+
+    private void runLocalWhisperFallback(@NonNull float[] audioCopy, @NonNull CustomLocale srcLang) {
+        if (global == null || global.getSpeechRecognizer() == null) {
+            restoreInputHint();
+            return;
+        }
+        Recognizer recognizer = global.getSpeechRecognizer();
+        if (whisperMicListener != null) {
+            recognizer.removeCallback(whisperMicListener);
+        }
+        whisperMicListener = new RecognizerListener() {
+            @Override
+            public void onSpeechRecognizedResult(String text, String languageCode, double confidenceScore, boolean isFinal) {
+                recognizer.removeCallback(this);
+                if (activity == null) return;
+                activity.runOnUiThread(() -> {
+                    restoreInputHint();
+                    if (!isAdded()) return;
+                    if (text != null && !text.trim().isEmpty()
+                            && !SpeechTextFilter.isHallucination(text, lastVoiceAudioMillis)) {
+                        String trimmed = text.trim();
+                        if (inputText != null) {
+                            inputText.setText(trimmed);
+                            inputText.setSelection(trimmed.length());
+                        }
+                        triggerTranslationForText(trimmed);
+                    }
+                });
+            }
+
+            @Override
+            public void onError(int[] reasons, long value) {
+                recognizer.removeCallback(this);
+                if (activity != null) {
+                    activity.runOnUiThread(() -> {
+                        restoreInputHint();
+                        Toast.makeText(activity, "Gagal mengenali suara", Toast.LENGTH_SHORT).show();
+                    });
+                }
+            }
+        };
+        recognizer.addCallback(whisperMicListener);
+        recognizer.recognize(audioCopy, 1, srcLang.getCode());
+    }
+
+    private void updateMicButtonUi(boolean listening) {
+        if (micInputButton == null || activity == null) return;
+        if (listening) {
+            micInputButton.setBackgroundTintList(ColorStateList.valueOf(ContextCompat.getColor(activity, R.color.primary)));
+            micInputButton.setImageTintList(ColorStateList.valueOf(ContextCompat.getColor(activity, R.color.white)));
+            if (inputText != null) {
+                inputText.setHint("Mendengarkan... (tap mic lagi untuk selesai)");
+            }
+        } else {
+            micInputButton.setBackgroundTintList(null);
+            micInputButton.setImageTintList(ColorStateList.valueOf(ContextCompat.getColor(activity, R.color.primary)));
+            restoreInputHint();
+        }
+    }
+
+    private void restoreInputHint() {
+        if (inputText != null && originalInputHint != null) {
+            inputText.setHint(originalInputHint);
+        }
+    }
+
     public void onStart() {
         super.onStart();
         GuiMessage lastInputText = global.getTranslator().getLastInputText();
@@ -588,13 +761,6 @@ public class TranslationFragment extends Fragment {
         }
         //we attach the translate listener
         global.getTranslator().addCallback(translateListener);
-        if (pendingVoiceTranslateText != null && inputText != null) {
-            String spoken = pendingVoiceTranslateText;
-            pendingVoiceTranslateText = null;
-            inputText.setText(spoken);
-            inputText.setSelection(spoken.length());
-            triggerTranslationForText(spoken);
-        }
         if (deepmindStatusBadge != null && activity != null) {
             deepmindStatusBadge.setText(DeepMindClient.getStatusBadgeText(activity));
             DeepMindClient.addStatusListener(engineStatusListener);
@@ -981,6 +1147,11 @@ public class TranslationFragment extends Fragment {
         inputText.clearFocus();
         outputText.clearFocus();
         //we detach the translate listener
+        stopInAppVoiceInput(false);
+        if (global.getSpeechRecognizer() != null && whisperMicListener != null) {
+            global.getSpeechRecognizer().removeCallback(whisperMicListener);
+            whisperMicListener = null;
+        }
         global.getTranslator().removeCallback(translateListener);
         DeepMindClient.removeStatusListener(engineStatusListener);
     }
